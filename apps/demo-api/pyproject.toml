@@ -9,7 +9,7 @@ dependencies = [
     "quri-contracts",
     "fastapi==0.136.1",
     "uvicorn[standard]==0.48.0",
-    "pydantic-settings==2.14.1",
+    "pydantic-settings==2.14.2",
     "openai>=2.0.0",
     "google-genai>=2.34.0",
     "tiktoken>=0.5.0",

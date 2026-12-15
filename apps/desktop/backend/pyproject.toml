@@ -10,7 +10,7 @@ dependencies = [
     "pydantic-ai-slim[openai]>=2.63.0,<3.0.0",
     # open-quri の demo-api（learning-app の契約どおりの API）を土台にするため、その依存をそろえる
     "fastapi==0.136.1",
-    "pydantic-settings==2.14.1",
+    "pydantic-settings==2.14.2",
     "tiktoken>=0.5.0",
 ]
 
