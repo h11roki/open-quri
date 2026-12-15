@@ -17,7 +17,7 @@ dev = [
     "pytest>=9.0.2",
     "pytest-asyncio>=1.4.0",
     "ruff>=0.15.15",
-    "datamodel-code-generator>=0.26",
+    "datamodel-code-generator>=0.81.0",
 ]
 
 [build-system]

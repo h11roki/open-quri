@@ -9,7 +9,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "datamodel-code-generator>=0.25.0",
+    "datamodel-code-generator>=0.81.0",
 ]
 
 [build-system]
