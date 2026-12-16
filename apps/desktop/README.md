@@ -32,6 +32,32 @@ Electron の main（src/main/router.ts）
 
 メインプロセスは、どの枠でもページのスクリプトより先に WebRTC（`RTCPeerConnection`）を消します（`src/preload/no-webrtc.ts`）。HTML の教材の枠の CSP では止まらず、STUN / TURN の宛先や名前に入力を載せて外へ送れるためです。
 
+## 学習メモリの初回生成
+
+デスクトップ版の保存済み会話から、短い`memory.md`とタスクグループ別の`details/*.md`を生成します。
+ChatGPTへのサインイン後、リポジトリのルートから実行します。
+
+```bash
+uv run --package quri-desktop-backend quri-desktop-backend generate-memory
+# 取得済みの1ユーザーの会話で、別の新規保存先を使う場合
+uv run --package quri-desktop-backend quri-desktop-backend generate-memory \
+  --from-export /path/to/conversations.json --output /path/to/new-memory
+```
+
+既定の保存先は`~/.quri/`です。既存ディレクトリは上書きしません。自動更新と回答時の参照は未接続です。
+`--from-export`と`--output`には、ホームディレクトリ配下のパスだけを指定できます（シンボリックリンクは解決後の場所で判定）。exportは`.json`のみ読み込みます。
+ローカルDBは読み取り専用で、現在表示中の分岐だけを取得します。
+exportは`external_id`（UUID）、`title`、`messages`を持つ会話の配列です。
+各messageには`role`（user/assistant）、`content`、`sent_at`（タイムゾーン付き日時）が必要です。
+`user_sample`または`user_id`が付く場合、全行で同じ所有者であることを検査します。
+
+各記述に元スレッドIDを残し、全会話の根拠が詳細に含まれることを検査してから保存します。
+`/chat/<UUID>`へのリンクは、対象スレッドがそのQuriに存在する場合に開けます。
+BQから取得した会話は、このコマンドではローカルDBへ取り込みません。
+
+入力・生成物の容量上限を超えた場合や生成に失敗した場合は、切り捨てず失敗とします。
+ファイル群を一時ディレクトリに書き終えてから、保存先へまとめて反映します。
+
 ## 用語
 
 画面の言葉と、コード・API の名前の対応です。

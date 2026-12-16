@@ -1,0 +1,3 @@
+# 実受講生の会話と抽出情報はリポジトリ外で管理する
+bq-student-conversations.json
+provenance.json

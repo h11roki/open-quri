@@ -1,0 +1,74 @@
+[
+  {
+    "synthetic": true,
+    "external_id": "00000000-0000-0000-0000-000000000001",
+    "user_sample": "synthetic-user",
+    "title": "分数の割り算",
+    "messages": [
+      {
+        "role": "user",
+        "content": "1/2を2で割るとどうなりますか？",
+        "sent_at": "2026-01-01T09:00:00Z"
+      },
+      {
+        "role": "assistant",
+        "content": "1/4です。1/2を二つに分けるので、(1/2)×(1/2)=1/4となります。",
+        "sent_at": "2026-01-01T09:00:00Z"
+      }
+    ]
+  },
+  {
+    "synthetic": true,
+    "external_id": "00000000-0000-0000-0000-000000000002",
+    "user_sample": "synthetic-user",
+    "title": "割合の計算",
+    "messages": [
+      {
+        "role": "user",
+        "content": "今回は答えの前に式を見せてください。120の25%はいくつですか？",
+        "sent_at": "2026-01-02T09:00:00Z"
+      },
+      {
+        "role": "assistant",
+        "content": "120×0.25=30です。",
+        "sent_at": "2026-01-02T09:00:00Z"
+      }
+    ]
+  },
+  {
+    "synthetic": true,
+    "external_id": "00000000-0000-0000-0000-000000000003",
+    "user_sample": "synthetic-user",
+    "title": "共有前のGit履歴",
+    "messages": [
+      {
+        "role": "user",
+        "content": "まだ共有していないGitブランチのコミットをまとめたいです。",
+        "sent_at": "2026-01-03T09:00:00Z"
+      },
+      {
+        "role": "assistant",
+        "content": "共有前のブランチという条件なら、interactive rebaseで履歴を整理する方法があります。",
+        "sent_at": "2026-01-03T09:00:00Z"
+      }
+    ]
+  },
+  {
+    "synthetic": true,
+    "external_id": "00000000-0000-0000-0000-000000000004",
+    "user_sample": "synthetic-user",
+    "title": "共有後のGit履歴",
+    "messages": [
+      {
+        "role": "user",
+        "content": "昨日のブランチをチームに共有しました。続きの整理はどうすればよいですか？",
+        "sent_at": "2026-01-04T09:00:00Z"
+      },
+      {
+        "role": "assistant",
+        "content": "前回と条件が変わっています。共有した履歴を書き換える前に、他の作業者と調整してください。",
+        "sent_at": "2026-01-04T09:00:00Z"
+      }
+    ]
+  }
+]
