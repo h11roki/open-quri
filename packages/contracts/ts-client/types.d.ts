@@ -1510,6 +1510,15 @@ export interface components {
              * @example 550e8400-e29b-41d4-a716-446655440020
              */
             probing_result_id: string;
+        } | {
+            /** @enum {string} */
+            type: "paper";
+            /**
+             * Format: uuid
+             * @description 論文の公開ID
+             * @example 550e8400-e29b-41d4-a716-446655440021
+             */
+            paper_id: string;
         };
         LocationSegment: {
             /**

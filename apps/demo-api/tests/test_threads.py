@@ -1,5 +1,6 @@
 """スレッド API エンドポイントのテスト"""
 
+import pytest
 from httpx import AsyncClient
 
 
@@ -261,3 +262,47 @@ class TestPatchThread:
 
         assert response.status_code == 204
         assert (await self._get_thread(client, thread_id))["scope"] is None
+
+
+async def test_論文参照を送信してスレッド詳細から読み戻せる(client: AsyncClient) -> None:
+    reference = {"type": "paper", "paper_id": "550e8400-e29b-41d4-a716-446655440021"}
+    response = await client.post(
+        "/v1/chat",
+        json={
+            "message": "論文についての質問",
+            "request_token": "550e8400-e29b-41d4-a716-446655440001",
+            "references": [reference],
+        },
+    )
+    assert response.status_code == 200
+    threads = (await client.get("/v1/threads")).json()["threads"]
+    detail = await client.get(f"/v1/threads/{threads[0]['id']}")
+    assert detail.status_code == 200
+    user_message = next(
+        message for message in detail.json()["messages"] if message["role"] == "user"
+    )
+    assert user_message["references"] == [reference]
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"type": "paper", "paper_id": "not-a-uuid"},
+        {"type": "paper", "paper_key": "arxiv:2401.00001", "catalog_revision": "legacy"},
+        {
+            "type": "paper",
+            "paper_id": "550e8400-e29b-41d4-a716-446655440021",
+            "paper_key": "legacy",
+        },
+    ],
+)
+async def test_不正な論文参照は422を返す(client: AsyncClient, reference: dict[str, str]) -> None:
+    response = await client.post(
+        "/v1/chat",
+        json={
+            "message": "質問",
+            "request_token": "550e8400-e29b-41d4-a716-446655440001",
+            "references": [reference],
+        },
+    )
+    assert response.status_code == 422

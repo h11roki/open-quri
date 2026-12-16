@@ -11,6 +11,7 @@ from py_models import (
     ChatRequest,
     ContextReference1,
     ContextReference2,
+    ContextReference3,
     Scope1,
     Scope2,
 )
@@ -23,6 +24,7 @@ from quri_chat_core.domain.value_objects.context_reference import (
 )
 from quri_chat_core.domain.value_objects.context_reference import (
     MaterialReference,
+    PaperReference,
     ProbingResultReference,
 )
 from quri_chat_core.domain.value_objects.message_id import MessageId
@@ -53,10 +55,12 @@ def _contract_scope_to_domain(scope: Scope1 | Scope2 | None) -> DomainScope | No
 
 
 def _contract_reference_to_domain(
-    ref: ContextReference1 | ContextReference2,
+    ref: ContextReference1 | ContextReference2 | ContextReference3,
 ) -> DomainContextReference:
     if isinstance(ref, ContextReference1):
         return MaterialReference(material_id=ref.material_id)
+    if isinstance(ref, ContextReference3):
+        return PaperReference(paper_id=ref.paper_id)
     return ProbingResultReference(probing_result_id=ref.probing_result_id)
 
 

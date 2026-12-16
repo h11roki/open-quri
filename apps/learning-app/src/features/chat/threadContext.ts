@@ -15,6 +15,18 @@ export type ContextReference =
       label: string
     }
   | { type: 'probing_result'; probingResultId: string; label: string }
+  | { type: 'paper'; paperId: string; label: string }
+
+export function referenceId(ref: ContextReference): string {
+  switch (ref.type) {
+    case 'material':
+      return ref.materialId
+    case 'probing_result':
+      return ref.probingResultId
+    case 'paper':
+      return ref.paperId
+  }
+}
 
 /** 固定先のない教材参照は、送れば別の版に選び直されるか 422 になり、省けば表示と送信が食い違うので添付させない */
 export function isAttachableReference(ref: ContextReference): boolean {
@@ -33,10 +45,5 @@ export function toMaterialReference(item: PromptInputContextItem): ContextRefere
 
 /** ContextReference → PromptInputContextItem */
 export function toContextItem(ref: ContextReference): PromptInputContextItem {
-  switch (ref.type) {
-    case 'material':
-      return { id: ref.materialId, title: ref.label }
-    case 'probing_result':
-      return { id: ref.probingResultId, title: ref.label }
-  }
+  return { id: referenceId(ref), title: ref.label }
 }

@@ -324,13 +324,21 @@ describe('useChatStream', () => {
 
     act(() => {
       result.current.sendMessage('質問', {
-        references: [{ type: 'material', materialId: 'mat-1', label: 'スライド' }],
+        references: [
+          { type: 'material', materialId: 'mat-1', label: 'スライド' },
+          { type: 'probing_result', probingResultId: 'probing-1', label: '理解度チェック' },
+          { type: 'paper', paperId: '550e8400-e29b-41d4-a716-446655440021', label: '論文' },
+        ],
       })
     })
 
     const body = await getRequestBody(fetchSpy)
     // label は表示用のクライアント状態で、契約（ContextReference）に無いため送らない
-    expect(body.references).toEqual([{ type: 'material', material_id: 'mat-1' }])
+    expect(body.references).toEqual([
+      { type: 'material', material_id: 'mat-1' },
+      { type: 'probing_result', probing_result_id: 'probing-1' },
+      { type: 'paper', paper_id: '550e8400-e29b-41d4-a716-446655440021' },
+    ])
 
     await waitForStreamComplete('srv-1')
   })
@@ -1520,7 +1528,10 @@ describe('useChatStream', () => {
           sent_at: '2025-01-01T00:00:00Z',
           feedback: null,
           citations: [],
-          references: [{ type: 'material', material_id: 'mat-1' }],
+          references: [
+            { type: 'material', material_id: 'mat-1' },
+            { type: 'paper', paper_id: '550e8400-e29b-41d4-a716-446655440021' },
+          ],
           trace_steps: [],
           sequence_id: 'seq-2',
           parent_sequence_id: null,
@@ -1567,7 +1578,10 @@ describe('useChatStream', () => {
       siblingIndex: 1,
       siblingCount: 2,
       siblingSequenceIds: ['seq-1', 'seq-2'],
-      references: [{ type: 'material', materialId: 'mat-1' }],
+      references: [
+        { type: 'material', materialId: 'mat-1' },
+        { type: 'paper', paperId: '550e8400-e29b-41d4-a716-446655440021' },
+      ],
     })
   })
 

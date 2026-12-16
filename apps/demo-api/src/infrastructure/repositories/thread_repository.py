@@ -29,6 +29,7 @@ from quri_chat_core.domain.trace.trace_step_id import TraceStepId
 from quri_chat_core.domain.value_objects.context_reference import (
     ContextReference,
     MaterialReference,
+    PaperReference,
     ProbingResultReference,
 )
 from quri_chat_core.domain.value_objects.message_feedback_type import MessageFeedbackType
@@ -156,6 +157,8 @@ def _references_to_json(references: tuple[ContextReference, ...]) -> str | None:
     for ref in references:
         if isinstance(ref, MaterialReference):
             rows.append({"type": "material", "material_id": str(ref.material_id)})
+        elif isinstance(ref, PaperReference):
+            rows.append({"type": "paper", "paper_id": str(ref.paper_id)})
         else:
             rows.append(
                 {
@@ -176,6 +179,8 @@ def _json_to_references(s: str | None) -> tuple[ContextReference, ...]:
             refs.append(MaterialReference(material_id=UUID(item["material_id"])))
         elif item.get("type") == "probing_result":
             refs.append(ProbingResultReference(probing_result_id=UUID(item["probing_result_id"])))
+        elif item.get("type") == "paper":
+            refs.append(PaperReference(paper_id=UUID(item["paper_id"])))
     return tuple(refs)
 
 

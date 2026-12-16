@@ -17,6 +17,7 @@ interface ChatRequestBody {
     material_id?: string
     document_id?: string | null
     probing_result_id?: string
+    paper_id?: string
   }>
 }
 
@@ -37,6 +38,7 @@ interface StoredMessage {
     material_id?: string
     document_id?: string | null
     probing_result_id?: string
+    paper_id?: string
   }>
   trace_steps: []
   citations: Array<{

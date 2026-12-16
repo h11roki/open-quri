@@ -1,5 +1,10 @@
 import { create } from 'zustand'
-import { isAttachableReference, type ScopeRef, type ContextReference } from '../threadContext'
+import {
+  isAttachableReference,
+  referenceId,
+  type ScopeRef,
+  type ContextReference,
+} from '../threadContext'
 
 /** SSE source-document イベントから構築される引用元 */
 export interface Citation {
@@ -561,10 +566,7 @@ export const useChatStore = create<ChatState>()((set) => ({
       const next = new Map(state.threads)
       next.set(threadId, {
         ...entry,
-        references: entry.references.filter((r) => {
-          const id = r.type === 'material' ? r.materialId : r.probingResultId
-          return id !== refId
-        }),
+        references: entry.references.filter((ref) => referenceId(ref) !== refId),
       })
       return { threads: next }
     })

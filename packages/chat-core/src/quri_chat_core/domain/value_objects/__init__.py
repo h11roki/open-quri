@@ -1,6 +1,11 @@
 """chat 値オブジェクト"""
 
-from .context_reference import ContextReference, MaterialReference, ProbingResultReference
+from .context_reference import (
+    ContextReference,
+    MaterialReference,
+    PaperReference,
+    ProbingResultReference,
+)
 from .message_id import MessageId
 from .message_role import MessageRole
 from .parent_ref import ParentRef, RootParent, SequenceParent
@@ -27,6 +32,7 @@ __all__ = [
     "ContextReference",
     "MaterialReference",
     "ProbingResultReference",
+    "PaperReference",
     "ParentRef",
     "RootParent",
     "SequenceParent",

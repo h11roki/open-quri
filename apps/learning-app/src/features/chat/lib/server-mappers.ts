@@ -1,5 +1,5 @@
 import type { components } from '@quri/contracts/types'
-import type { ContextReference } from '../threadContext'
+import { referenceId, type ContextReference } from '../threadContext'
 import type { ChatMessage, Citation } from '../stores/chatStore'
 import { mapServerTraceSteps } from '../stores/chatStore'
 
@@ -17,6 +17,9 @@ export function serverReferenceToStore(ref: ServerContextReference): ContextRefe
       documentId: ref.document_id,
       label: ref.material_id,
     }
+  }
+  if (ref.type === 'paper') {
+    return { type: ref.type, paperId: ref.paper_id, label: ref.paper_id }
   }
   return { type: ref.type, probingResultId: ref.probing_result_id, label: ref.probing_result_id }
 }
@@ -49,7 +52,7 @@ export function restoreReferenceLabels(
     return {
       ...message,
       references: message.references.map((ref) => {
-        const id = ref.type === 'material' ? ref.materialId : ref.probingResultId
+        const id = referenceId(ref)
         const label = knownLabels.get(id)
         return label ? { ...ref, label } : ref
       }),
@@ -64,7 +67,7 @@ export function collectKnownReferenceLabels(
   const nextLabels = new Map(knownLabels)
   for (const message of messages) {
     for (const ref of message.references ?? []) {
-      const id = ref.type === 'material' ? ref.materialId : ref.probingResultId
+      const id = referenceId(ref)
       if (ref.label !== id) nextLabels.set(id, ref.label)
     }
   }

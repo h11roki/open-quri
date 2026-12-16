@@ -18,4 +18,11 @@ class ProbingResultReference:
     probing_result_id: UUID
 
 
-ContextReference = MaterialReference | ProbingResultReference
+@dataclass(frozen=True)
+class PaperReference:
+    """論文の公開IDへの参照"""
+
+    paper_id: UUID
+
+
+ContextReference = MaterialReference | ProbingResultReference | PaperReference

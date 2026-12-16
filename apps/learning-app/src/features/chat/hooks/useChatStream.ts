@@ -56,6 +56,9 @@ export function useChatStream(trackingThreadId?: string) {
         ...(ref.documentId != null && { document_id: ref.documentId }),
       }
     }
+    if (ref.type === 'paper') {
+      return { type: ref.type, paper_id: ref.paperId }
+    }
     return { type: ref.type, probing_result_id: ref.probingResultId }
   }
 

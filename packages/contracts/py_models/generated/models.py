@@ -387,11 +387,34 @@ class ContextReference2(BaseModel):
     ]
 
 
-class ContextReference(RootModel[ContextReference1 | ContextReference2]):
-    root: Annotated[ContextReference1 | ContextReference2, Field(discriminator="type")]
-
-
 class Type4(StrEnum):
+    paper = "paper"
+
+
+class ContextReference3(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    type: Literal["paper"]
+    paper_id: Annotated[
+        UUID,
+        Field(
+            description="論文の公開ID",
+            examples=["550e8400-e29b-41d4-a716-446655440021"],
+        ),
+    ]
+
+
+class ContextReference(
+    RootModel[ContextReference1 | ContextReference2 | ContextReference3]
+):
+    root: Annotated[
+        ContextReference1 | ContextReference2 | ContextReference3,
+        Field(discriminator="type"),
+    ]
+
+
+class Type5(StrEnum):
     chat = "chat"
     course = "course"
     lecture = "lecture"
@@ -400,7 +423,7 @@ class Type4(StrEnum):
 
 
 class LocationSegment(BaseModel):
-    type: Annotated[Type4, Field(description="セグメントの種類")]
+    type: Annotated[Type5, Field(description="セグメントの種類")]
     slug: Annotated[
         str | None, Field(description="スラッグ（course, lecture で使用）")
     ] = None
@@ -409,7 +432,7 @@ class LocationSegment(BaseModel):
     ] = None
 
 
-class Type5(StrEnum):
+class Type6(StrEnum):
     root = "root"
 
 
@@ -422,7 +445,7 @@ class RootParent(BaseModel):
     ]
 
 
-class Type6(StrEnum):
+class Type7(StrEnum):
     sequence = "sequence"
 
 
@@ -523,7 +546,7 @@ class CitationDocumentType(StrEnum):
     link = "link"
 
 
-class Type7(StrEnum):
+class Type8(StrEnum):
     thought = "thought"
 
 
@@ -532,7 +555,7 @@ class ThoughtTraceStep(BaseModel):
     content: Annotated[str, Field(description="推論テキスト（LLM の内部思考）")]
 
 
-class Type8(StrEnum):
+class Type9(StrEnum):
     tool_call = "tool_call"
 
 
@@ -1177,10 +1200,10 @@ class ChatRequest(BaseModel):
     references: Annotated[
         list[ContextReference] | None,
         Field(
-            default_factory=list,
             description="このメッセージに添付するコンテキスト参照。クライアントが送る最終集合をそのまま採用する。\nメッセージ編集（parent 指定）時も、引き継ぎたい参照はクライアントが明示的に\nここへ含めて送る（サーバは元 sequence の参照を自動でコピーしない）。\n",
+            validate_default=True,
         ),
-    ]
+    ] = []
     location: Annotated[
         Location | None,
         Field(description="ユーザーの現在地（AI のコンテキスト補助用）"),
@@ -1206,24 +1229,24 @@ class ChatMessage(BaseModel):
     citations: Annotated[
         list[Citation] | None,
         Field(
-            default_factory=list,
             description="アシスタントメッセージに添付された引用元リスト（userメッセージでは空）",
+            validate_default=True,
         ),
-    ]
+    ] = []
     references: Annotated[
         list[ContextReference] | None,
         Field(
-            default_factory=list,
             description="このメッセージに添付されたコンテキスト参照（userメッセージのみ）",
+            validate_default=True,
         ),
-    ]
+    ] = []
     trace_steps: Annotated[
         list[TraceStep] | None,
         Field(
-            default_factory=list,
             description="アシスタントメッセージに対応するツール呼び出しステップ（スレッド復元時に表示用）",
+            validate_default=True,
         ),
-    ]
+    ] = []
     sent_at: Annotated[
         AwareDatetime,
         Field(description="メッセージ送信日時", examples=["2026-03-01T09:50:00Z"]),
@@ -1309,7 +1332,7 @@ class ThreadDetail(BaseModel):
     instructor_questions: Annotated[
         list[InstructorQuestionThreadItem] | None,
         Field(
-            default_factory=list,
             description="スレッドに紐づく講師への質問一覧。AI対話本文には混ぜず、ステータス行と詳細パネルの表示に使う。",
+            validate_default=True,
         ),
-    ]
+    ] = []

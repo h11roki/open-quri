@@ -9,6 +9,7 @@ from py_models import (
     ContextReference,
     ContextReference1,
     ContextReference2,
+    ContextReference3,
     MessageFeedbackType,
     MessageRole,
     Scope,
@@ -30,7 +31,7 @@ from quri_chat_core.domain.trace.trace_step import ToolCallStep as DomainToolCal
 from quri_chat_core.domain.value_objects.context_reference import (
     ContextReference as DomainContextReference,
 )
-from quri_chat_core.domain.value_objects.context_reference import MaterialReference
+from quri_chat_core.domain.value_objects.context_reference import MaterialReference, PaperReference
 from quri_chat_core.domain.value_objects.message_feedback_type import (
     MessageFeedbackType as DomainMessageFeedbackType,
 )
@@ -69,10 +70,12 @@ def _domain_reference_to_contract(ref: DomainContextReference) -> ContextReferen
         return ContextReference(
             root=ContextReference1(type="material", material_id=ref.material_id)
         )
+    if isinstance(ref, PaperReference):
+        return ContextReference(root=ContextReference3(type="paper", paper_id=ref.paper_id))
     return ContextReference(
         root=ContextReference2(
             type="probing_result",
-            probing_result_id=ref.probing_result_id,  # type: ignore[union-attr]
+            probing_result_id=ref.probing_result_id,
         )
     )
 

@@ -77,6 +77,21 @@ ContextReference:
           format: uuid
           description: 理解度チェック結果ID
           example: 550e8400-e29b-41d4-a716-446655440020
+    - type: object
+      required:
+        - type
+        - paper_id
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum:
+            - paper
+        paper_id:
+          type: string
+          format: uuid
+          description: 論文の公開ID
+          example: 550e8400-e29b-41d4-a716-446655440021
   discriminator:
     propertyName: type
 Location:
