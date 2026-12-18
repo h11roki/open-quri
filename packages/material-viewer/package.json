@@ -19,7 +19,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\""
   },
   "dependencies": {
-    "dompurify": "^3.3.3",
+    "dompurify": "^3.5.0",
     "katex": "^0.16.45",
     "pdfjs-dist": "^5.4.530",
     "react-ipynb-renderer-katex": "^2.3.0",
