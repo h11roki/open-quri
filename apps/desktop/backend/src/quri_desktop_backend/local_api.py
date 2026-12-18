@@ -10,7 +10,7 @@ Electron のメインプロセスが app:// で受けた要求を標準入出力
 
 import os
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,9 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTProvider
 from pydantic_ai.usage import UsageLimits
+from quri_chat_core.application.chat_stream_event import ChatEvent, StreamCompleted, ThreadConfirmed
 from quri_chat_core.domain.errors import ScopeResolutionError
+from quri_chat_core.domain.value_objects.message_id import MessageId
 from quri_chat_core.domain.value_objects.resolved_scope import ResolvedScope
 from quri_chat_core.domain.value_objects.scope import LectureScope, Scope
 from quri_chat_core.infrastructure.pydantic_ai_engine import PydanticAIChatEngine
@@ -41,6 +43,9 @@ from quri_desktop_backend.markdown.tools import (
     VISIBLE_MARKDOWN_TOOLS,
     markdown_tools,
 )
+from quri_desktop_backend.memory_background import MemoryAfterResponse, MemoryJobs, record_delivery
+from quri_desktop_backend.memory_source import read_repository
+from quri_desktop_backend.memory_update import update_memory
 from quri_desktop_backend.slides.tools import (
     SLIDES_INSTRUCTIONS,
     VISIBLE_SLIDE_TOOLS,
@@ -56,9 +61,10 @@ _DEMO_API_DIR = Path(
 if str(_DEMO_API_DIR) not in sys.path:
     sys.path.insert(0, str(_DEMO_API_DIR))
 
-from src.application.chat import ChatUseCase
+from src.application.chat import ChatInput, ChatUseCase
 from src.infrastructure.chat_db import init_chat_db
 from src.infrastructure.repositories.thread_repository import SqliteThreadRepository
+from src.presentation.rest.dependencies import SINGLE_USER
 from src.presentation.rest.messages import router as messages_router
 from src.presentation.rest.threads import router as threads_router
 from src.presentation.streaming.chat import router as chat_router
@@ -122,8 +128,26 @@ def create_chat_engine(
     )
 
 
+class MemoryChatUseCase(ChatUseCase):
+    async def execute(
+        self, input_data: ChatInput, *, assistant_message_id: MessageId
+    ) -> AsyncIterator[ChatEvent]:
+        thread_id = None
+        async for event in super().execute(input_data, assistant_message_id=assistant_message_id):
+            if isinstance(event, ThreadConfirmed):
+                thread_id = event.thread_id.value
+            if isinstance(event, StreamCompleted) and thread_id is not None:
+                record_delivery(thread_id, event.sequence_id.value)
+            yield event
+
+
 def create_local_api(
-    *, data_dir: Path, cloud_get: CloudGet, slide_check: Check, html_check: Check
+    *,
+    data_dir: Path,
+    cloud_get: CloudGet,
+    slide_check: Check,
+    html_check: Check,
+    memory_destination: Path | None = None,
 ) -> FastAPI:
     data_dir.mkdir(parents=True, exist_ok=True)
     thread_repo = SqliteThreadRepository(init_chat_db(data_dir / "chat.sqlite"))
@@ -154,7 +178,24 @@ def create_local_api(
         )
 
     app.state.thread_repo = thread_repo
-    app.state.chat_use_case = ChatUseCase(thread_repo, engine, CloudScopeResolver(cloud_get))
+    use_case = ChatUseCase if memory_destination is None else MemoryChatUseCase
+    app.state.chat_use_case = use_case(thread_repo, engine, CloudScopeResolver(cloud_get))
+    if memory_destination is not None:
+
+        async def process(thread_id, revision):
+            conversations = await read_repository(thread_repo, SINGLE_USER, thread_ids=(thread_id,))
+            if not jobs.current(thread_id, revision):
+                return False
+            await update_memory(
+                conversations, destination=memory_destination, base=Path.home(), model=model
+            )
+
+            return True
+
+        jobs = MemoryJobs(data_dir / "chat.sqlite", process=process)
+        jobs.watch_threads()
+        app.state.memory_jobs = jobs
+        app.add_middleware(MemoryAfterResponse, jobs=jobs)
     app.include_router(threads_router)
     app.include_router(messages_router)
     app.include_router(chat_router)

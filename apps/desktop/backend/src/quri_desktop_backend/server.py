@@ -29,6 +29,7 @@ import base64
 import itertools
 import json
 import logging
+import os
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -161,6 +162,9 @@ class Backend:
                 cloud_get=self.cloud.get,
                 slide_check=self.slide_check.check,
                 html_check=self.html_check.check,
+                memory_destination=Path.home() / ".quri"
+                if os.environ.get("QURI_DESKTOP_PERSONAL_MEMORY") == "1"
+                else None,
             )
         return self._local_api
 
