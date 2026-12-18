@@ -375,6 +375,9 @@ importers:
       dompurify:
         specifier: ^3.3.3
         version: 3.4.8
+      katex:
+        specifier: ^0.16.45
+        version: 0.16.47
       pdfjs-dist:
         specifier: ^5.4.530
         version: 5.7.284
