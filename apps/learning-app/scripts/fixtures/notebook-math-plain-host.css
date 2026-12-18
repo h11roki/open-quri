@@ -1,0 +1,3 @@
+/* KaTeX の CSS を自分では読み込まないアプリを模す。@quri/material-viewer だけで数式が表示されることを確かめる */
+@import 'tailwindcss';
+@import '@quri/material-viewer/tailwind-sources';
