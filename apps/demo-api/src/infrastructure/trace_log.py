@@ -33,7 +33,6 @@ _TITLE_WIDTH = 20
 _EXCERPT_CHARS = 40
 
 _REJECTION_LABELS: dict[RejectionReason, str] = {
-    "invalid_uuid": "UUID として読めない ID",
     "not_returned": "検索で返っていない ID",
     "not_visible": "表示可（visible）でない ID",
 }

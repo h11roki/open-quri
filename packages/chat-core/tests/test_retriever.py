@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-from quri_chat_core.application.chat_engine_event import ToolCallStarted
+from quri_chat_core.application.chat_engine_event import ToolCallStarted, ToolOutputAvailable
 from quri_chat_core.domain.retrieval import RetrievedBlock
 from quri_chat_core.domain.value_objects.resolved_scope import ResolvedScope
 from quri_chat_core.domain.value_objects.source_document import SourceDocument
@@ -72,8 +72,36 @@ class TestBuildRetrievalToolFactory:
 
         result = await tool(ctx, "ニューラルネットワークとは")
 
-        assert result == f"[block_id:{block.block_id}]\n[{block.title}]\n{block.content}"
+        assert result == f"[source:S1]\n[{block.title}]\n{block.content}"
         assert ctx.deps.collected_blocks == [block]
+
+    async def test_同じ回答の検索ツールはブロックごとの参照番号を共有する(self) -> None:
+        first = _make_block(content="前半")
+        second = _make_block(block_id=UUID(int=2), content="後半")
+        keyword = build_retrieval_tool_factory(
+            _FakeRetriever([first]), tool_name="keyword_search", description="キーワード検索"
+        )(None)
+        vector = build_retrieval_tool_factory(
+            _FakeRetriever([second, first]), tool_name="vector_search", description="ベクトル検索"
+        )(None)
+        ctx = _make_ctx()
+
+        assert await keyword(ctx, "質問") == "[source:S1]\n[第1章]\n前半"
+        assert (
+            await vector(ctx, "質問") == "[source:S2]\n[第1章]\n後半\n\n[source:S1]\n[第1章]\n前半"
+        )
+
+    async def test_次の回答では参照番号を振り直す(self) -> None:
+        retriever = _FakeRetriever([_make_block()])
+        tool = build_retrieval_tool_factory(
+            retriever, tool_name="vector_search", description="教材検索"
+        )(None)
+        await tool(_make_ctx(), "最初の質問")
+        retriever.blocks = [_make_block(block_id=UUID(int=2), content="後半")]
+
+        result = await tool(_make_ctx(), "次の質問")
+
+        assert result == "[source:S1]\n[第1章]\n後半"
 
     async def test_検索ゼロ件では見つからない旨を返しブロックを蓄積しない(self) -> None:
         retriever = _FakeRetriever(blocks=[])
@@ -147,7 +175,7 @@ class TestEngineIntegration:
             model=make_scripted_chat_model(
                 search_tool_name="vector_search",
                 answer_type="grounded",
-                used_block_ids=[block.block_id],
+                used_source_refs=["S1"],
                 result_text="教材に基づく回答です",
             ),
             tool_factories=[factory],
@@ -155,7 +183,7 @@ class TestEngineIntegration:
         )
         return engine, retriever
 
-    async def test_収集したブロックが出典イベントとして_yield_される(
+    async def test_ツール履歴に参照番号を表示し申告したブロックを引用する(
         self, engine_with_retriever: tuple[PydanticAIChatEngine, _FakeRetriever]
     ) -> None:
         engine, retriever = engine_with_retriever
@@ -164,6 +192,8 @@ class TestEngineIntegration:
 
         tool_events = [ev for ev in events if isinstance(ev, ToolCallStarted)]
         assert [ev.tool_name for ev in tool_events] == ["vector_search"]
+        outputs = [ev.output for ev in events if isinstance(ev, ToolOutputAvailable)]
+        assert outputs == [{"result": "[source:S1]\n[第1章]\nニューラルネットワークの基礎知識"}]
         source_docs = [ev for ev in events if isinstance(ev, SourceDocument)]
         assert len(source_docs) == 1
         assert source_docs[0].title == "第1章"

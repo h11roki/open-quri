@@ -88,7 +88,7 @@ def _search_turns(*, first_reasoning: bool = False) -> list[ResponseTurn]:
     basis = function_call_item(
         "call_basis",
         _ANSWER_BASIS_TOOL_NAME,
-        {"answer_type": "grounded", "used_block_ids": [str(_BLOCK_ID)]},
+        {"answer_type": "grounded", "used_source_refs": ["S1"]},
     )
     return [
         [reasoning_item("rs_1"), search] if first_reasoning else [search],
@@ -154,7 +154,7 @@ class TestCreateOpenAIModel:
         scripted = make_scripted_chat_model(
             search_tool_name="keyword_search",
             answer_type="grounded",
-            used_block_ids=[_BLOCK_ID],
+            used_source_refs=["S1"],
             result_text=_ANSWER,
         )
 

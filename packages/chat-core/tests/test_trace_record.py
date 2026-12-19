@@ -85,11 +85,11 @@ async def _answer(
     return records[0]
 
 
-def _declaring_model(used_block_ids: Sequence[UUID | str], answer_type: str = "grounded") -> Model:
+def _declaring_model(used_source_refs: Sequence[str], answer_type: str = "grounded") -> Model:
     return make_scripted_chat_model(
         search_tool_name="keyword_search",
         answer_type=answer_type,
-        used_block_ids=used_block_ids,
+        used_source_refs=used_source_refs,
         result_text="教材に基づく回答です。",
     )
 
@@ -168,7 +168,7 @@ class TestTraceRecord:
 
     async def test_根拠の申告はツール呼び出しではなく申告として記録する(self) -> None:
         record = await _answer(
-            _declaring_model([VISIBLE_ID]),
+            _declaring_model(["S1"]),
             retrievers={"keyword_search": [_make_block()]},
         )
 
@@ -192,34 +192,22 @@ class TestAnswerBasis:
         assert record.answer_basis is None
         assert record.citations == ()
 
-    async def test_UUIDとして読めないIDはinvalid_uuidとして外し_書かれたとおりに残す(self) -> None:
+    async def test_返していない参照番号はnot_returnedとして外し_書かれたとおりに残す(self) -> None:
         record = await _answer(
-            _declaring_model([VISIBLE_ID, "chunk-1"]),
+            _declaring_model(["S1", "S2"]),
             retrievers={"keyword_search": [_make_block()]},
         )
 
         assert record.answer_basis is not None
-        assert record.answer_basis.declared_ids == (str(VISIBLE_ID), "chunk-1")
+        assert record.answer_basis.declared_ids == (str(VISIBLE_ID), "S2")
         assert record.answer_basis.accepted_ids == (VISIBLE_ID,)
         assert record.answer_basis.rejected == (
-            RejectedBlockId(block_id="chunk-1", reason="invalid_uuid"),
-        )
-
-    async def test_検索で返っていないIDはnot_returnedとして外す(self) -> None:
-        record = await _answer(
-            _declaring_model([VISIBLE_ID, UNRETURNED_ID]),
-            retrievers={"keyword_search": [_make_block()]},
-        )
-
-        assert record.answer_basis is not None
-        assert record.answer_basis.accepted_ids == (VISIBLE_ID,)
-        assert record.answer_basis.rejected == (
-            RejectedBlockId(block_id=str(UNRETURNED_ID), reason="not_returned"),
+            RejectedBlockId(block_id="S2", reason="not_returned"),
         )
 
     async def test_返ったが表示可でないIDはnot_visibleとして外し_引用に出さない(self) -> None:
         record = await _answer(
-            _declaring_model([VISIBLE_ID, HIDDEN_ID]),
+            _declaring_model(["S1", "S2"]),
             retrievers={
                 "keyword_search": [
                     _make_block(),

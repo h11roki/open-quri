@@ -37,7 +37,7 @@ from src.infrastructure.trace_log import (
 )
 
 CITED_ID = UUID("c51d5265-0000-4000-8000-000000000001")
-UNRETURNED_ID = "97d4b158-a46b-4f8e-8000-000000000002"
+UNRETURNED_ID = "S2"
 THREAD_ID = ThreadId(value=UUID("aaaaaaaa-0000-4000-8000-000000000001"))
 SEQUENCE_ID = SequenceId(value=UUID("bbbbbbbb-0000-4000-8000-000000000001"))
 INDEX_MODIFIED_AT = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
@@ -181,10 +181,9 @@ class TestFormatTraceText:
     def test_外した理由をそれぞれ言葉で出す(self) -> None:
         basis = DeclaredAnswerBasis(
             answer_type="mixed",
-            declared_ids=("chunk-1", UNRETURNED_ID, str(CITED_ID)),
+            declared_ids=(UNRETURNED_ID, str(CITED_ID)),
             accepted_ids=(),
             rejected=(
-                RejectedBlockId(block_id="chunk-1", reason="invalid_uuid"),
                 RejectedBlockId(block_id=UNRETURNED_ID, reason="not_returned"),
                 RejectedBlockId(block_id=str(CITED_ID), reason="not_visible"),
             ),
@@ -192,7 +191,6 @@ class TestFormatTraceText:
 
         text = format_trace_text(_record(answer_basis=basis))
 
-        assert "              chunk-1  UUID として読めない ID\n" in text
         assert f"              {UNRETURNED_ID}  検索で返っていない ID\n" in text
         assert f"              {CITED_ID}  表示可（visible）でない ID\n" in text
 

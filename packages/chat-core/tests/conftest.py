@@ -2,7 +2,6 @@
 
 import json
 from collections.abc import AsyncIterator, Sequence
-from uuid import UUID
 
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
@@ -14,13 +13,10 @@ def make_scripted_chat_model(
     *,
     search_tool_name: str,
     answer_type: str,
-    used_block_ids: Sequence[UUID | str],
+    used_source_refs: Sequence[str],
     result_text: str,
 ) -> FunctionModel:
-    """検索、回答根拠申告、最終回答の順に返す FunctionModel を作る。
-
-    used_block_ids には、モデルが書き誤った ID を試せるよう、UUID として読めない文字列も渡せる。
-    """
+    """検索、回答根拠申告、最終回答の順に返す FunctionModel を作る。"""
 
     async def stream_fn(
         messages: list[ModelMessage], info: AgentInfo
@@ -53,7 +49,7 @@ def make_scripted_chat_model(
                     json_args=json.dumps(
                         {
                             "answer_type": answer_type,
-                            "used_block_ids": [str(block_id) for block_id in used_block_ids],
+                            "used_source_refs": list(used_source_refs),
                         }
                     ),
                     tool_call_id=f"call_{_ANSWER_BASIS_TOOL_NAME}",

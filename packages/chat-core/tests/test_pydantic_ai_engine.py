@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
@@ -22,7 +23,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from quri_chat_core.application.chat_engine_event import (
     FigureDrawing,
@@ -55,6 +56,7 @@ from quri_chat_core.infrastructure.pydantic_ai_engine import (
     _CITATION_MARKER_START,
     _USER_VISIBLE_TOOLS,
     PydanticAIChatEngine,
+    record_answer_basis,
 )
 from tests.conftest import make_scripted_chat_model
 
@@ -84,16 +86,22 @@ def _make_tool_factories(
 
     async def _keyword_search(ctx: RunContext[AgentRunState], query: str) -> str:  # noqa: ARG001 -- 引数名がツールのスキーマになる
         if blocks:
-            ctx.deps.collected_blocks.extend(blocks)
-            return "\n\n".join(f"[block_id:{b.block_id}]\n[{b.title}]\n{b.content}" for b in blocks)
+            refs = ctx.deps.add_returned_blocks(ctx.tool_call_id or "", blocks)
+            return "\n\n".join(
+                f"[source:{ref}]\n[{b.title}]\n{b.content}"
+                for ref, b in zip(refs, blocks, strict=True)
+            )
         return "（関連する教材が見つかりませんでした）"
 
     _keyword_search.__name__ = "keyword_search"
 
     async def _vector_search(ctx: RunContext[AgentRunState], query: str) -> str:  # noqa: ARG001 -- 引数名がツールのスキーマになる
         if blocks:
-            ctx.deps.collected_blocks.extend(blocks)
-            return "\n\n".join(f"[block_id:{b.block_id}]\n[{b.title}]\n{b.content}" for b in blocks)
+            refs = ctx.deps.add_returned_blocks(ctx.tool_call_id or "", blocks)
+            return "\n\n".join(
+                f"[source:{ref}]\n[{b.title}]\n{b.content}"
+                for ref, b in zip(refs, blocks, strict=True)
+            )
         return "（関連する教材が見つかりませんでした）"
 
     _vector_search.__name__ = "vector_search"
@@ -140,7 +148,7 @@ def _make_engine(
 def _make_scripted_engine(
     blocks: list[RetrievedBlock],
     *,
-    used_block_ids: list[UUID],
+    used_source_refs: list[str],
     answer_type: str = "grounded",
     result_text: str = "教材に基づく回答です。",
     search_tool_name: str = "keyword_search",
@@ -152,7 +160,7 @@ def _make_scripted_engine(
     engine._model = make_scripted_chat_model(
         search_tool_name=search_tool_name,
         answer_type=answer_type,
-        used_block_ids=used_block_ids,
+        used_source_refs=used_source_refs,
         result_text=result_text,
     )  # type: ignore[assignment]
     engine._tool_factories = tool_factories
@@ -193,12 +201,36 @@ def _instructions(capability: Capability[Any]) -> str:
     return "\n".join(str(part) for part in capability.get_instructions() or [])
 
 
+class TestRecordAnswerBasis:
+    async def test_登録済みの参照番号だけを重複なく採用する(self) -> None:
+        ctx = RunContext(deps=AgentRunState(), model=TestModel(), usage=RunUsage())
+        first = _make_block()
+        second = _make_block(block_id=UUID(int=2))
+        ctx.deps.add_returned_blocks("call_1", [first, second])
+
+        await record_answer_basis(ctx, "grounded", ["S2", "S2", "S3", "S01", str(first.block_id)])
+        later_refs = ctx.deps.add_returned_blocks("call_2", [_make_block(block_id=UUID(int=3))])
+
+        assert later_refs == ["S3"]
+        assert ctx.deps.used_block_ids == {second.block_id}
+
+
 class TestBuildSystemPrompt:
     """_build_system_prompt のユニットテスト"""
 
     def test_no_scope_returns_base_prompt(self) -> None:
         result = PydanticAIChatEngine._build_system_prompt(None)
         assert result == _BASE_SYSTEM_PROMPT
+
+    def test_参照番号は根拠の申告にだけ使い本文に出典を書かせない(self) -> None:
+        prompt = PydanticAIChatEngine._build_system_prompt(None)
+
+        assert "block_id" not in prompt
+        assert "used_source_refs" in prompt
+        assert "[source:S1]" in prompt
+        assert "only in record_answer_basis" in prompt
+        assert "The app displays sources below the answer" in prompt
+        assert "Do not include source references or citations" in prompt
 
     def test_course_scope_appends_course_context(self) -> None:
         ctx = ResolvedScope(course_slug="intro-to-ml", course_name="機械学習入門")
@@ -277,14 +309,9 @@ class TestFiguresEnabled:
         text = "".join(event.content for event in events if isinstance(event, TextDelta))
         assert text == answer.replace(json.dumps(figure), json.dumps(fixed))
 
-    async def test_続きの質問では直前のやりとりも見直しに渡す(self) -> None:
+    async def _review_prompt(self, question: str, history: tuple[Message, ...]) -> str:
         figure = {"kind": "steps", "caption": "手順。", "items": [{"label": "a"}, {"label": "b"}]}
         answer = f"描き直しました。\n\n```quri-figure\n{json.dumps(figure)}\n```\n"
-        previous_answer = "学習曲線です。\n\n```quri-figure\n{}\n```"
-        history = (
-            _make_message(MessageRole.USER, "学習曲線を図にして"),
-            _make_message(MessageRole.ASSISTANT, previous_answer),
-        )
         prompts: list[str] = []
 
         async def stream_answer(  # pragma: no cover
@@ -306,13 +333,37 @@ class TestFiguresEnabled:
             model=FunctionModel(function=review, stream_function=stream_answer),
             figures_enabled=True,
         )
-        question = "さっきの図を対数の軸で描き直して"
         _ = [event async for event in engine.stream_response(question, history)]
-
         assert len(prompts) == 1
-        assert "学習曲線を図にして" in prompts[0]
-        assert previous_answer in prompts[0]
-        assert question in prompts[0]
+        return prompts[0]
+
+    async def test_続きの質問では直前のやりとりも見直しに渡す(self) -> None:
+        previous_answer = "学習曲線です。\n\n```quri-figure\n{}\n```"
+        history = (
+            _make_message(MessageRole.USER, "学習曲線を図にして"),
+            _make_message(MessageRole.ASSISTANT, previous_answer),
+        )
+        question = "さっきの図を対数の軸で描き直して"
+
+        prompt = await self._review_prompt(question, history)
+
+        assert "学習曲線を図にして" in prompt
+        assert previous_answer in prompt
+        assert question in prompt
+
+    async def test_図の見直しには直前の回答から出典表記だけを除いて渡す(self) -> None:
+        block_id = str(uuid4())
+        question = f"【{uuid4()}】の学習曲線を図にして"
+        history = (
+            _make_message(MessageRole.USER, question),
+            _make_message(MessageRole.ASSISTANT, f"学習曲線【{block_id}】です。"),
+        )
+
+        prompt = await self._review_prompt("さっきの図を描き直して", history)
+
+        assert question in prompt
+        assert block_id not in prompt
+        assert "学習曲線です。" in prompt
 
     async def test_有効にすると図を書いている間をクライアントに合図する(self) -> None:
         figure = {"kind": "steps", "caption": "手順。", "items": [{"label": "a"}, {"label": "b"}]}
@@ -745,6 +796,73 @@ class TestConvertHistory:
         assert result == []
 
 
+class TestHistoryForModel:
+    async def _sent_history(self, history: tuple[Message, ...]) -> list[str]:
+        sent: list[str] = []
+
+        async def capture(messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+            sent.extend(
+                str(part.content)
+                for message in messages
+                for part in message.parts
+                if isinstance(part, UserPromptPart | TextPart)
+            )
+            yield "回答"
+
+        engine = PydanticAIChatEngine(model=FunctionModel(stream_function=capture))
+        _ = [event async for event in engine.stream_response("続きは？", history)]
+        return sent
+
+    async def test_履歴のMarkdownの参照リンクは出典と区別する(self) -> None:
+        block_id = str(uuid4())
+        links = f"[参照][{block_id}]と[{block_id}][資料]\n\n[{block_id}]: /a\n[資料]: /b"
+        previous = f"本文[{uuid4()}][{uuid4()}]。{links}"
+        history = (
+            _make_message(MessageRole.USER, "資料を教えて"),
+            _make_message(MessageRole.ASSISTANT, previous),
+        )
+
+        sent = await self._sent_history(history)
+
+        assert sent[1] == f"本文。{links}"
+
+    @pytest.mark.parametrize(
+        ("citation", "expected"),
+        [
+            ("【{id}】", ""),
+            ("[{id}]", ""),
+            ("[block_id:{id}]", ""),
+            ("【block_id: {id}】", ""),
+            ("【資料：{id}】", ""),
+            ("【`{id}`】", ""),
+            ("【講義資料：block_id `{id}`】", ""),
+            ("[Course material: `{id}`]", ""),
+            ("[block `{id}`]", ""),
+            ("[blocks `{id}`, `{id}`]", ""),
+            ("【{id}†L1-L17】", ""),
+            ("【{id}†\ufe0e】", ""),
+            ("【{id}、{id}】", ""),
+            ("[資料]({id})", "資料"),
+        ],
+    )
+    async def test_モデルに渡す過去の回答からブロックの出典表記だけを除く(
+        self, citation: str, expected: str
+    ) -> None:
+        block_id = "899fc037-1c33-4885-8805-cddeafb2d097"
+        question = f"【{block_id}】とは？"
+        example = f"【重要】リクエスト ID は {block_id} です。[{block_id}](https://example.com)"
+        previous = f"前半{citation.format(id=block_id)}。後半【{block_id.upper()}】。{example}"
+        history = (
+            _make_message(MessageRole.USER, question),
+            _make_message(MessageRole.ASSISTANT, previous),
+        )
+
+        sent = await self._sent_history(history)
+
+        assert sent == [question, f"前半{expected}。後半。{example}", "続きは？"]
+        assert history[1].content == previous
+
+
 @pytest.mark.asyncio
 class TestStreamResponseWithToolFactories:
     """stream_response の統合テスト（TestModel 使用）"""
@@ -827,7 +945,7 @@ class TestStreamResponseWithToolFactories:
         blocks = [_make_block(block_id=block_id)]
         engine = _make_scripted_engine(
             blocks,
-            used_block_ids=[block_id],
+            used_source_refs=["S1"],
             result_text="回答テキスト",
         )
 
@@ -860,7 +978,7 @@ class TestStreamResponseWithToolFactories:
         ]
         engine = _make_scripted_engine(
             blocks,
-            used_block_ids=[used_block_id],
+            used_source_refs=["S1"],
             result_text="教材に基づく回答です。",
         )
 
@@ -879,7 +997,7 @@ class TestStreamResponseWithToolFactories:
         engine = _make_scripted_engine(
             blocks,
             answer_type="general_knowledge",
-            used_block_ids=[],
+            used_source_refs=[],
             result_text="教材では確認できませんでした。一般知識として説明します。",
         )
 
@@ -903,7 +1021,7 @@ class TestStreamResponseWithToolFactories:
         engine = _make_scripted_engine(
             blocks,
             answer_type="mixed",
-            used_block_ids=[material_block_id],
+            used_source_refs=["S1"],
             result_text="教材では前半だけ確認できます。一般知識として後半を補足します。",
         )
 
@@ -927,7 +1045,7 @@ class TestStreamResponseWithToolFactories:
         blocks = [_make_block(block_id=block_id)]
         engine = _make_scripted_engine(
             blocks,
-            used_block_ids=[block_id],
+            used_source_refs=["S1"],
             result_text="回答です。",
         )
 
@@ -952,7 +1070,7 @@ class TestStreamResponseWithToolFactories:
         )
         engine = _make_scripted_engine(
             [link_block, file_block],
-            used_block_ids=[link_block.block_id, file_block.block_id],
+            used_source_refs=["S1", "S2"],
         )
 
         source_docs = [
@@ -973,7 +1091,7 @@ class TestStreamResponseWithToolFactories:
         """同一 block_id は SourceDocument で重複排除される"""
         block_id = UUID("22222222-2222-2222-2222-222222222222")
         blocks = [_make_block(block_id=block_id), _make_block(block_id=block_id)]
-        engine = _make_scripted_engine(blocks, used_block_ids=[block_id])
+        engine = _make_scripted_engine(blocks, used_source_refs=["S1"])
 
         source_docs = [
             e
@@ -994,6 +1112,43 @@ class TestStreamResponseWithToolFactories:
         ]
 
         assert source_docs == []
+
+    async def test_検索前に申告した参照番号は後から検索しても引用しない(self) -> None:
+        calls = iter(
+            [
+                (_ANSWER_BASIS_TOOL_NAME, {"answer_type": "grounded", "used_source_refs": ["S1"]}),
+                ("keyword_search", {"query": "学習曲線"}),
+            ]
+        )
+        results: list[ToolReturnPart] = []
+
+        async def stream(
+            messages: list[ModelMessage], _info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            call = next(calls, None)
+            if call is not None:
+                name, args = call
+                yield {0: DeltaToolCall(name=name, json_args=json.dumps(args), tool_call_id=name)}
+                return
+            results.extend(
+                part
+                for message in messages
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            )
+            yield "回答"
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=stream),
+            tool_factories=_make_tool_factories([_make_block()], ["keyword_search"]),
+        )
+
+        events = [event async for event in engine.stream_response("質問", ())]
+
+        assert [part.tool_name for part in results] == [_ANSWER_BASIS_TOOL_NAME, "keyword_search"]
+        assert results[0].content == "recorded"
+        assert results[1].content == "[source:S1]\n[第1章]\nニューラルネットワークの基礎知識"
+        assert not any(isinstance(event, SourceDocument) for event in events)
 
     async def test_no_source_documents_without_answer_basis_declaration(self) -> None:
         """回答根拠申告がない場合は安全側として SourceDocument を yield しない"""
@@ -1017,7 +1172,7 @@ class TestStreamResponseWithToolFactories:
         """visible=False の教材は SourceDocument として yield されない"""
         block_id = uuid4()
         blocks = [_make_block(block_id=block_id, visible=False)]
-        engine = _make_scripted_engine(blocks, used_block_ids=[block_id])
+        engine = _make_scripted_engine(blocks, used_source_refs=["S1"])
 
         source_docs = [
             e
@@ -1034,7 +1189,7 @@ class TestStreamResponseWithToolFactories:
             UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),
         ]
         blocks = [_make_block(block_id=bid, visible=False) for bid in block_ids]
-        engine = _make_scripted_engine(blocks, used_block_ids=block_ids)
+        engine = _make_scripted_engine(blocks, used_source_refs=["S1", "S2"])
 
         source_docs = [
             e
@@ -1052,7 +1207,7 @@ class TestStreamResponseWithToolFactories:
             _make_block(block_id=visible_id, title="公開教材", visible=True),
             _make_block(block_id=invisible_id, title="非公開教材", visible=False),
         ]
-        engine = _make_scripted_engine(blocks, used_block_ids=[visible_id, invisible_id])
+        engine = _make_scripted_engine(blocks, used_source_refs=["S1", "S2"])
 
         source_docs = [
             e
