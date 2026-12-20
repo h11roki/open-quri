@@ -10,20 +10,21 @@
   /* 数式を出す場所。チャットの Markdown と、react-ipynb-renderer が生成するノートブックの根。
      場所を足すときはここだけを直す */
   :is(.chat-markdown, .ipynb-renderer-root) {
-    /* KaTeX の既定（1.21em）だと本文より数式が大きく見える。
-       数式は、右から左へ書く言語の画面でも左から右へ組む */
-    & .katex {
-      font-size: 1.1em;
+    /* 数式は、右から左へ書く言語の画面でも左から右へ組む */
+    & :is(.katex, .katex-display) {
       direction: ltr;
       unicode-bidi: isolate;
+    }
+
+    /* KaTeX の既定（1.21em）だと本文より数式が大きく見える */
+    & .katex {
+      font-size: 1.1em;
     }
 
     /* 長い別行立ての数式で周りを横に押し広げず、数式の中だけを横スクロールさせる */
     & .katex-display {
       overflow-x: auto;
       overflow-y: hidden;
-      direction: ltr;
-      unicode-bidi: isolate;
     }
 
     /* 途中で折り返せないインライン数式も、数式の中だけを横スクロールさせる。
