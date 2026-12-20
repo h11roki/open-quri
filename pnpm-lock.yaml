@@ -487,6 +487,9 @@ importers:
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
+      katex:
+        specifier: ^0.16.45
+        version: 0.16.47
       lucide-react:
         specifier: '>=0.400.0'
         version: 0.562.0(react@19.2.7)

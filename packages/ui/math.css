@@ -1,0 +1,46 @@
+/* チャットとノートブック教材が共有する、数式（KaTeX）の表示ルール。
+   数式を表示するアプリは、自分の CSS で `@import 'tailwindcss'` の後に `@import '@quri/ui/math'` する。
+   Tailwind より先に読むと components レイヤーが先頭になり、Tailwind の初期化 CSS（base）が
+   KaTeX の指定に勝って数式の余白が消える */
+
+/* レイヤーなしで読むと、アプリが components レイヤーに置いた上書きに詳細度と無関係に勝ってしまう */
+@import 'katex/dist/katex.min.css' layer(components);
+
+@layer components {
+  /* KaTeX の既定（1.21em）だと本文より数式が大きく見える。
+     数式は、右から左へ書く言語の画面でも左から右へ組む */
+  :is(.chat-markdown, .ipynb-renderer-root) .katex {
+    font-size: 1.1em;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+
+  /* 長い別行立ての数式で周りを横に押し広げず、数式の中だけを横スクロールさせる */
+  :is(.chat-markdown, .ipynb-renderer-root) .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+
+  /* 途中で折り返せないインライン数式も、数式の中だけを横スクロールさせる。
+     対象は .base が 1 個の数式だけにする。演算子で折り返せる数式まで 1 つの箱にすると、
+     文の途中の数式が丸ごと次の行へ送られ、狭い画面で段落が間延びする */
+  :is(.chat-markdown, .ipynb-renderer-root)
+    .katex:not(.katex-display .katex):has(> .katex-html > .base:only-child) {
+    display: inline-grid;
+    max-width: 100%;
+  }
+
+  :is(.chat-markdown, .ipynb-renderer-root)
+    .katex:not(.katex-display .katex):has(> .katex-html > .base:only-child)
+    > .katex-html {
+    overflow-x: auto;
+    /* 分数・根号の描画余白をスクロール領域に含め、基準線を保つ */
+    padding-block: 0.5em;
+    margin-block: -0.5em;
+    /* KaTeX の .vlist-s（幅 2px）が右にはみ出す分を受ける。ないと添字や枠で終わる短い数式まで
+       横スクロール可能になり、スクロールバーを常に表示する環境で数式の下にバーが出る */
+    padding-inline-end: 2px;
+  }
+}

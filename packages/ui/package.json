@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./tailwind-sources": "./tailwind.sources.css",
+    "./math": "./math.css",
     "./utils": "./src/lib/utils.ts",
     "./button": "./src/components/button.tsx",
     "./badge": "./src/components/badge.tsx",
@@ -36,6 +37,7 @@
     "@radix-ui/react-switch": "^1.1.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "katex": "^0.16.45",
     "radix-ui": "^1.4.3",
     "react-resizable-panels": "^4.11.2",
     "sonner": "^2.0.7",
