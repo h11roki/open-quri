@@ -46,15 +46,17 @@ describe('index.css のカスケードレイヤー', () => {
     expect(layerBlock(css, 'components')).toMatch(/\.chat-markdown\s*\{/)
   })
 
-  it('KaTeX の CSS も components レイヤーに読み込む', () => {
-    expect(css).toContain("@import 'katex/dist/katex.min.css' layer(components)")
-    expect(chatMarkdownSource).not.toContain("import 'katex/dist/katex.min.css'")
+  it('数式の CSS は @quri/ui の共有 CSS から読み込む', () => {
+    // KaTeX の CSS を別の場所でも読むと、数式の表示ルールがチャットとノートブック教材で再びずれる
+    expect(css).toContain("@import '@quri/ui/math'")
+    expect(css).not.toContain('katex.min.css')
+    expect(chatMarkdownSource).not.toContain('katex.min.css')
   })
 
-  it("@import 'tailwindcss' が KaTeX の @import より先にある", () => {
-    // レイヤーの優先順位は最初に登場した順で決まり、KaTeX が先だと components が preflight に負けて Markdown 表示が崩れる
+  it("@import 'tailwindcss' が数式の CSS の @import より先にある", () => {
+    // レイヤーの優先順位は最初に登場した順で決まり、数式の CSS が先だと components が preflight に負けて Markdown 表示が崩れる
     expect(css.indexOf("@import 'tailwindcss'")).toBeLessThan(
-      css.indexOf("@import 'katex/dist/katex.min.css'")
+      css.indexOf("@import '@quri/ui/math'")
     )
   })
 })

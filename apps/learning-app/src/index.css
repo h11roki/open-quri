@@ -2,7 +2,7 @@
 @import 'tw-animate-css';
 @import '@quri/ui/tailwind-sources';
 @import '@quri/material-viewer/tailwind-sources';
-@import 'katex/dist/katex.min.css' layer(components);
+@import '@quri/ui/math';
 
 @custom-variant dark (&:is(.dark *));
 
@@ -418,31 +418,9 @@ body::after {
     border-color: var(--border);
   }
 
-  /* KaTeX 数式レンダリング */
-  .chat-markdown .katex {
-    font-size: 1.1em;
-    direction: ltr;
-    unicode-bidi: isolate;
-  }
-
-  /* 基準線を維持し、分数・根号の描画余白をスクロール領域に含める。 */
-  .chat-markdown .katex:not(.katex-display .katex) {
-    display: inline-grid;
-    max-width: 100%;
-  }
-
-  .chat-markdown .katex:not(.katex-display .katex) > .katex-html {
-    overflow-x: auto;
-    padding-block: 0.5em;
-    margin-block: -0.5em;
-  }
-
+  /* 数式の文字サイズと横スクロールは @quri/ui/math が受け持つ。ここにはチャットの段落間隔だけを書く */
   .chat-markdown .katex-display {
-    overflow-x: auto;
-    overflow-y: hidden;
     margin-top: 0.75em;
     margin-bottom: 0.75em;
-    direction: ltr;
-    unicode-bidi: isolate;
   }
 }

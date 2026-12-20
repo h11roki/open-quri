@@ -106,9 +106,6 @@ importers:
       html-to-image:
         specifier: 1.11.13
         version: 1.11.13
-      katex:
-        specifier: ^0.16.45
-        version: 0.16.47
       lucide-react:
         specifier: ^0.562.0
         version: 0.562.0(react@19.2.7)
