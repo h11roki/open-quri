@@ -18,8 +18,8 @@ const launchBrowser = () =>
       ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
       : {}
   )
-// app は KaTeX の CSS を読む実アプリ、plain は読まないアプリ、viewer-first は viewer の CSS を
-// 実アプリの CSS より先に読むアプリ。どれでも数式が 1 回だけ、同じ見た目で見える必要がある
+// app はチャットも持つ実アプリ、plain は数式の CSS を @quri/ui/math からだけ読むアプリ、viewer-first は
+// viewer の CSS を実アプリの CSS より先に読むアプリ。どれでも数式が 1 回だけ、同じ見た目で見える必要がある
 const HOSTS = ['app', 'plain', 'viewer-first']
 const WIDTHS = [320, 390, 1280]
 

@@ -1,14 +1,9 @@
-/* この CSS がアプリの Tailwind の CSS より先に読まれても、レイヤーの順番を Tailwind と同じに保つ。
-   宣言がないと components が先頭になり、Tailwind の初期化 CSS（base）が KaTeX の指定に勝って数式の余白が消える */
-@layer theme, base, components, utilities;
-
-/* 数式の表示をアプリ側の CSS に頼ると、読み込みの有無で数式が消えたり二重に見えたりするので、ここで読み込む。
-   レイヤーなしで読むと、アプリが components レイヤーに置いた KaTeX の上書きに詳細度と無関係に勝ってしまう */
-@import 'katex/dist/katex.min.css' layer(components);
-
 /* NotebookViewer — デザインシステム準拠スタイル
    .ipynb-renderer-root 配下を semantic token で上書きする。
    ライト/ダークは :root / .dark の CSS 変数で自動切替。
+
+   数式（KaTeX）の CSS はここでは読み込まない。チャットと同じルールで表示するため、
+   アプリが自分の CSS で `@import '@quri/ui/math'` する。読み込まないアプリでは数式が二重に見える。
 
    DOM 構造（react-ipynb-renderer が生成）:
    .cell.code_cell
@@ -30,38 +25,6 @@
   line-height: 1.75;
   color: var(--foreground);
   background: transparent;
-}
-
-/* ── KaTeX ── */
-/* KaTeX の既定（1.21em）だと本文より数式が大きく見えるので、チャットの数式と同じ大きさにする */
-.ipynb-renderer-root .katex {
-  font-size: 1.1em;
-}
-
-/* 長い別行立ての数式で教材全体を横に押し広げず、数式の中だけを横スクロールさせる */
-.ipynb-renderer-root .katex-display {
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
-/* 途中で折り返せないインライン数式も、数式の中だけを横スクロールさせる。
-   対象は .base が 1 個の数式だけにする。演算子で折り返せる数式まで 1 つの箱にすると、
-   文の途中の数式が丸ごと次の行へ送られ、狭い画面で段落が間延びする */
-.ipynb-renderer-root .katex:not(.katex-display .katex):has(> .katex-html > .base:only-child) {
-  display: inline-grid;
-  max-width: 100%;
-}
-
-.ipynb-renderer-root
-  .katex:not(.katex-display .katex):has(> .katex-html > .base:only-child)
-  > .katex-html {
-  overflow-x: auto;
-  /* 分数・根号の描画余白をスクロール領域に含め、基準線を保つ */
-  padding-block: 0.5em;
-  margin-block: -0.5em;
-  /* KaTeX の .vlist-s（幅 2px）が右にはみ出す分を受ける。ないと添字や枠で終わる短い数式まで
-     横スクロール可能になり、スクロールバーを常に表示する環境で数式の下にバーが出る */
-  padding-inline-end: 2px;
 }
 
 /* ── ライブラリのデフォルトを無効化 ── */

@@ -1,3 +1,5 @@
-/* KaTeX の CSS を自分では読み込まないアプリを模す。@quri/material-viewer だけで数式が表示されることを確かめる */
+/* チャットを持たず、数式の CSS を @quri/ui/math からだけ読み込むアプリを模す。
+   それだけでノートブック教材の数式が表示されることを確かめる */
 @import 'tailwindcss';
+@import '@quri/ui/math';
 @import '@quri/material-viewer/tailwind-sources';
