@@ -21,6 +21,19 @@ export const roadmapItems: RoadmapItem[] = [
 
 export const changelogEntries: ChangelogEntry[] = [
   {
+    date: '2026-12-21',
+    type: 'improvement',
+    title: {
+      ja: '教材の一覧に最終更新日時が表示されるようになりました',
+      en: 'Material lists now show when each material was last updated',
+    },
+    description: {
+      ja: 'コースページと講義ページの教材の一覧に、教材の最終更新日時が表示されるようになりました。教材が差し替えられると日時が変わるので、前に読んだあとで内容が新しくなったかを確かめられます。日時は、表示するように設定された教材にだけ表示されます。',
+      en: 'The material lists on course and lecture pages now show the date and time each material was last updated. The date changes when a material is replaced, so you can check whether its content is newer than when you last read it. It appears only on materials that have been set to show it.',
+    },
+    categories: [{ ja: '教材', en: 'Materials' }],
+  },
+  {
     date: '2026-12-02',
     type: 'feature',
     title: {
