@@ -108,6 +108,9 @@ try {
       `${width}px: 短いインライン数式の基準線が本文からずれた`
     )
     assert(result.pageWidth <= width + 1, `${width}px: ページが横にはみ出した`)
+    // 折り返せない長い分数が本文の幅に収まらない幅
+    const narrow = width < 400
+    const scrollable = (formula) => formula.scrollWidth > formula.clientWidth + 1
     for (const formula of result.formulas) {
       assert(formula.right <= result.bubbleRight + 1, `${width}px: 数式が本文からはみ出した`)
       if (!formula.display && formula.clips)
@@ -115,27 +118,24 @@ try {
           formula.glyphTop >= formula.top - 1 && formula.glyphBottom <= formula.bottom + 1,
           `${width}px: インライン数式の上下が欠けた`
         )
-      if (formula.scrollWidth > formula.clientWidth + 1)
+      if (scrollable(formula))
         assert(formula.scrolled > 0, `${width}px: 長い数式を横スクロールできない`)
     }
-    if (width < 400)
-      assert(result.formulas[1].scrolled > 0, `${width}px: 長いインライン分数の末尾へ移動できない`)
     // 狭い幅で収まらないのは折り返せない長い分数 1 個だけ。短い数式まで横スクロール可能だと、
     // スクロールバーを常に表示する環境で数式の下にバーが出る
-    const scrollableInlineFormulas = result.formulas.filter(
-      (formula) => !formula.display && formula.scrollWidth > formula.clientWidth + 1
-    )
     assert.equal(
-      scrollableInlineFormulas.length,
-      width < 400 ? 1 : 0,
+      result.formulas.filter((formula) => !formula.display && scrollable(formula)).length,
+      narrow ? 1 : 0,
       `${width}px: 横スクロール可能なインライン数式の個数が想定と違う`
     )
-    // 演算子で折り返せる数式を 1 つの箱にすると、丸ごと次の行へ送られて段落が間延びする
-    if (width < 400)
+    if (narrow) {
+      assert(result.formulas[1].scrolled > 0, `${width}px: 長いインライン分数の末尾へ移動できない`)
+      // 演算子で折り返せる数式を 1 つの箱にすると、丸ごと次の行へ送られて段落が間延びする
       assert(
         result.formulas.at(-1).lineBoxes > 1,
         `${width}px: 折り返せるインライン数式が行の途中で折り返さない`
       )
+    }
   }
   assert.deepEqual(errors, [], 'ブラウザに実行時エラーがない')
   console.log(JSON.stringify(results, null, 2))
