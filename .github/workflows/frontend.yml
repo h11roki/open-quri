@@ -104,6 +104,12 @@ jobs:
           CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
         run: pnpm --filter learning-app test:figure-layout
 
+      # ノートブック教材の数式は CSS の組み合わせ次第で丸ごと消えるが、jsdom では CSS が効かず気づけない
+      - name: Verify notebook math rendering in Chromium
+        env:
+          CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
+        run: pnpm --filter learning-app test:notebook-math
+
       # hover・見切れ・要素の位置など、jsdom では計算されないレイアウトに依存する振る舞いを確かめる
       - name: Run Storybook play functions in Chromium
         env:

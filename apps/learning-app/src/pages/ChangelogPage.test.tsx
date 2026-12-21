@@ -34,6 +34,9 @@ describe('ChangelogPage', () => {
     expect(screen.getAllByText('進行中')).toHaveLength(3)
     expect(screen.queryByText('教材や問題を選んだ言語で読めるようにする')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'リリース済み' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('教材の一覧に最終更新日時が表示されるようになりました')
+    ).toBeInTheDocument()
     expect(screen.getByText('AIチャットが回答の中に図を描くようになりました')).toBeInTheDocument()
     expect(
       screen.getByText('AIチャットの入力欄を1行でコンパクトに表示するようにしました')
@@ -99,6 +102,9 @@ describe('ChangelogPage', () => {
     expect(screen.getByText('Understanding measurement')).toBeInTheDocument()
     expect(screen.getAllByText('In progress')).toHaveLength(3)
     expect(screen.queryByRole('heading', { name: 'Released' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Material lists now show when each material was last updated')
+    ).toBeInTheDocument()
     expect(screen.getByText('AI chat now draws figures in its answers')).toBeInTheDocument()
     expect(screen.getByText('The AI chat input now stays compact on one line')).toBeInTheDocument()
     expect(

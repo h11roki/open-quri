@@ -26,7 +26,8 @@
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
     "test:math-layout": "node scripts/check-chat-math-layout.mjs",
-    "test:figure-layout": "node scripts/check-chat-figure-layout.mjs"
+    "test:figure-layout": "node scripts/check-chat-figure-layout.mjs",
+    "test:notebook-math": "node scripts/check-notebook-math.mjs"
   },
   "dependencies": {
     "@auth0/auth0-react": "^2.15.0",

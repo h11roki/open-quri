@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "dompurify": "^3.3.3",
+    "katex": "^0.16.45",
     "pdfjs-dist": "^5.4.530",
     "react-ipynb-renderer-katex": "^2.3.0",
     "react-pdf": "^10.3.0"
