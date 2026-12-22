@@ -183,3 +183,77 @@ class TestReembedIndex:
             await reembed_index(tmp_path / "missing.sqlite", output, RecordingEmbedder())
 
         assert not partial.exists()
+
+    async def test_出力のフォルダがなければ止める(self, index_path: Path, tmp_path: Path) -> None:
+        with pytest.raises(ReembedError, match="missing-dir"):
+            await reembed_index(
+                index_path, tmp_path / "missing-dir/new.sqlite", RecordingEmbedder()
+            )
+
+    async def test_写している途中で止まっても同じコマンドでやり直せる(
+        self, index_path: Path, output: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def interrupt(*_args: object) -> None:
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patched:
+            patched.setattr("src.infrastructure.index_reembedder._copy_table", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                await reembed_index(index_path, output, RecordingEmbedder())
+
+        await reembed_index(index_path, output, RecordingEmbedder())
+
+        assert _rows(output, "SELECT * FROM blocks") == _rows(index_path, "SELECT * FROM blocks")
+
+    async def test_作っている間に出力ができたら上書きせずに止める(
+        self, index_path: Path, output: Path, partial: Path
+    ) -> None:
+        class OutputCreatingEmbedder(RecordingEmbedder):
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                output.write_text("別の処理が作った索引", encoding="utf-8")
+                return await super().embed_batch(texts)
+
+        with pytest.raises(ReembedError, match=r"new\.sqlite"):
+            await reembed_index(index_path, output, OutputCreatingEmbedder())
+
+        assert output.read_text(encoding="utf-8") == "別の処理が作った索引"
+        assert partial.exists()
+
+    async def test_次元数の違う埋め込みは保存せずに止める(
+        self, index_path: Path, output: Path, partial: Path
+    ) -> None:
+        class EmptyVectorEmbedder(RecordingEmbedder):
+            async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+                return [*(await super().embed_batch(texts))[:-1], []]
+
+        with pytest.raises(ReembedError, match="次元"):
+            await reembed_index(index_path, output, EmptyVectorEmbedder())
+
+        assert _rows(partial, "SELECT count(*) FROM chunks") == [(0,)]
+
+    async def test_元の索引に余分な列があっても必要な列だけを写す(
+        self, index_path: Path, output: Path
+    ) -> None:
+        with sqlite3.connect(index_path) as conn:
+            conn.execute("ALTER TABLE materials ADD COLUMN note TEXT")
+        conn.close()
+
+        await reembed_index(index_path, output, RecordingEmbedder())
+
+        titles = "SELECT id, title, file_name FROM materials"
+        assert _rows(output, titles) == _rows(index_path, titles)
+
+    async def test_途中のファイルが使用中なら合わないとは言わずに元のエラーを上げる(
+        self, large_index_path: Path, output: Path, partial: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with pytest.raises(ConnectionError):
+            await reembed_index(large_index_path, output, RecordingEmbedder(fail_after=150))
+        connect = sqlite3.connect
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{"timeout": 0, **k}))
+        lock = connect(partial)
+        lock.execute("BEGIN EXCLUSIVE")
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                await reembed_index(large_index_path, output, RecordingEmbedder())
+        finally:
+            lock.close()

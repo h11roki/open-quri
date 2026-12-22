@@ -20,6 +20,7 @@ from src.infrastructure.retrieval.sqlite_retriever import embedding_to_blob
 _COPIED_TABLES = ("courses", "lectures", "materials", "blocks")
 _SELECT_CHUNKS = "SELECT id, block_id, chunk_idx, chunk_text FROM chunks ORDER BY id"
 _SAVE_BATCH_SIZE = 100
+_NOT_AN_INDEX_ERRORS = (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR)
 
 
 class ReembedError(Exception):
@@ -37,10 +38,12 @@ async def reembed_index(source_path: Path, output_path: Path, embedder: Embedder
     Raises:
         IndexNotFoundError: 元の索引が存在しない
         IndexSchemaMismatchError: 元の索引のスキーマバージョンが一致しない
-        ReembedError: 出力が既にある、または途中のファイルが元の索引か埋め込みモデルと合わない
+        ReembedError: 出力が既にある、出力のフォルダがない、途中のファイルが元の索引か
+            埋め込みモデルと合わない、または埋め込みの次元数がモデルと違う
     """
-    if output_path.exists():
-        raise ReembedError(f"出力のファイルが既にあります: {output_path}")
+    _ensure_output_is_free(output_path)
+    if not output_path.parent.is_dir():
+        raise ReembedError(f"出力のフォルダがありません: {output_path.parent}")
     partial_path = output_path.with_name(f"{output_path.name}.partial")
     source = connect_index(source_path)
     try:
@@ -49,24 +52,39 @@ async def reembed_index(source_path: Path, output_path: Path, embedder: Embedder
         chunk_count = await _embed_remaining_chunks(source, partial_path, embedder)
     finally:
         source.close()
+    _ensure_output_is_free(output_path)
     partial_path.rename(output_path)
     return chunk_count
+
+
+def _ensure_output_is_free(output_path: Path) -> None:
+    if output_path.exists():
+        raise ReembedError(f"出力のファイルが既にあります: {output_path}")
 
 
 def _create_partial_index(
     source: sqlite3.Connection, partial_path: Path, embedding_model: EmbeddingModel
 ) -> None:
-    partial = sqlite3.connect(partial_path)
+    """途中のファイルを作る。写し終える前に止まったものを続きと取り違えないよう、最後に名前を付ける"""
+    unfinished_path = partial_path.with_name(f"{partial_path.name}.unfinished")
+    unfinished_path.unlink(missing_ok=True)
+    unfinished = sqlite3.connect(unfinished_path)
     try:
-        create_index_schema(partial, embedding_model=embedding_model)
+        create_index_schema(unfinished, embedding_model=embedding_model)
         for table in _COPIED_TABLES:
-            rows = _table_rows(source, table)
-            if rows:
-                placeholders = ", ".join("?" * len(rows[0]))
-                partial.executemany(f"INSERT INTO {table} VALUES ({placeholders})", rows)
-        partial.commit()
+            _copy_table(source, unfinished, table)
+        unfinished.commit()
     finally:
-        partial.close()
+        unfinished.close()
+    unfinished_path.rename(partial_path)
+
+
+def _copy_table(source: sqlite3.Connection, target: sqlite3.Connection, table: str) -> None:
+    columns = _column_names(target, table)
+    target.executemany(
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+        _table_rows(source, table, columns),
+    )
 
 
 async def _embed_remaining_chunks(
@@ -80,6 +98,11 @@ async def _embed_remaining_chunks(
         for start in range(saved_count, len(chunks), _SAVE_BATCH_SIZE):
             batch = chunks[start : start + _SAVE_BATCH_SIZE]
             embeddings = await embedder.embed_batch([text for *_, text in batch])
+            if any(len(embedding) != embedder.model.dimensions for embedding in embeddings):
+                raise ReembedError(
+                    f"{embedder.model.name} が {embedder.model.dimensions} 次元でない埋め込みを"
+                    "返しました。同じコマンドを実行すると続きから始まります。"
+                )
             partial.executemany(
                 "INSERT INTO chunks (id, block_id, chunk_idx, chunk_text, embedding) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -106,17 +129,28 @@ def _count_saved_chunks(
         ensure_index_embedding_model(partial, embedding_model)
         saved_chunks = [tuple(row) for row in partial.execute(_SELECT_CHUNKS)]
         belongs_to_source = saved_chunks == chunks[: len(saved_chunks)] and all(
-            _table_rows(partial, table) == _table_rows(source, table) for table in _COPIED_TABLES
+            _table_rows(partial, table, columns) == _table_rows(source, table, columns)
+            for table in _COPIED_TABLES
+            for columns in [_column_names(partial, table)]
         )
-    except (IndexEmbeddingModelMismatchError, sqlite3.DatabaseError) as e:
+    except IndexEmbeddingModelMismatchError as e:
+        raise _partial_mismatch(partial_path) from e
+    except sqlite3.DatabaseError as e:
+        if e.sqlite_errorcode not in _NOT_AN_INDEX_ERRORS:
+            raise
         raise _partial_mismatch(partial_path) from e
     if not belongs_to_source:
         raise _partial_mismatch(partial_path)
     return len(saved_chunks)
 
 
-def _table_rows(conn: sqlite3.Connection, table: str) -> list[tuple]:
-    return [tuple(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+def _column_names(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [name for _, name, *_ in conn.execute(f"PRAGMA table_info({table})")]
+
+
+def _table_rows(conn: sqlite3.Connection, table: str, columns: list[str]) -> list[tuple]:
+    rows = conn.execute(f"SELECT {', '.join(columns)} FROM {table} ORDER BY rowid")
+    return [tuple(row) for row in rows]
 
 
 def _partial_mismatch(partial_path: Path) -> ReembedError:
