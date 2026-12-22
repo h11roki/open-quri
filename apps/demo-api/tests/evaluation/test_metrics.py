@@ -3,7 +3,7 @@
 import pytest
 
 from evaluation.metrics import score_run
-from evaluation.run_store import Failed, Run
+from evaluation.run_store import CaseResult, Failed, FailedDirectSearch, Run
 from tests.evaluation.conftest import answerable, answered, block, result, run, unanswerable
 
 
@@ -76,7 +76,7 @@ def test_申告の誤りを数える() -> None:
         run(
             cases,
             [
-                result("a", answered(basis_declared=False)),
+                result("a", answered(basis=None)),
                 result("b", answered(rejected_id_count=2)),
             ],
         )
@@ -106,13 +106,28 @@ def test_失敗した質問は件数に数え時間に混ぜない() -> None:
         run(
             cases,
             [
-                result("a", Failed(reason="ModelHTTPError", request_count=1), vector=[1]),
+                result(
+                    "a",
+                    Failed(reason="ModelHTTPError", request_count=1, failed_search_count=3),
+                    vector=[1],
+                ),
                 result("b", answered(failed_search_count=2)),
             ],
         )
     )
     values = {metric.label: metric.values for metric in score.metrics}
 
-    assert (score.failed_question_count, score.failed_search_count) == (1, 2)
+    assert (score.failed_question_count, score.failed_search_count) == (1, 5)
     assert values["完了まで"] == {"b": 3.0}
     assert values["検索だけの再現率@5(vector)"] == {"a": 1.0, "b": 0.0}
+
+
+def test_検索だけの失敗は再現率0にせず失敗した検索に数える() -> None:
+    failed = FailedDirectSearch(retriever="vector", reason="TimeoutError")
+    target = run(
+        [answerable("a", {1})],
+        [CaseResult(case_id="a", chat=answered(), direct_searches=(failed,))],
+    )
+
+    assert _values(target)["検索だけの再現率@5(vector)"] == {}
+    assert score_run(target).failed_search_count == 1

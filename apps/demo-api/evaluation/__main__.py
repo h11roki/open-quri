@@ -10,6 +10,8 @@ from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
 from evaluation.measurement import (
     RequestCounter,
@@ -17,7 +19,7 @@ from evaluation.measurement import (
     measure_chat,
     measure_retrieval,
 )
-from evaluation.metrics import score_run
+from evaluation.metrics import DIRECT_SEARCH_TOP_K, score_run
 from evaluation.report import format_run_table
 from evaluation.run_store import (
     CaseResult,
@@ -71,7 +73,7 @@ def main(
         settings = settings or AgentSettings()
         validate_settings(settings)
         llm_provider = llm_provider or create_llm_provider(settings)
-    except RuntimeError as e:
+    except (RuntimeError, ValidationError) as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 1
 
@@ -155,8 +157,10 @@ async def _measure_cases(
         }
     )
     retrievers = {
-        "keyword": SqliteKeywordRetriever(index_conn),
-        "vector": SqliteVectorRetriever(index_conn, llm_provider.create_embedder()),
+        "keyword": SqliteKeywordRetriever(index_conn, top_k=DIRECT_SEARCH_TOP_K),
+        "vector": SqliteVectorRetriever(
+            index_conn, llm_provider.create_embedder(), top_k=DIRECT_SEARCH_TOP_K
+        ),
     }
     with (run_dir / "trace.log").open("w", encoding="utf-8") as trace_log:
         # create_app が作る TraceLog は、そのときの標準出力に質問ごとのトレースを書き続ける

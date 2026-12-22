@@ -18,9 +18,18 @@ from evaluation.measurement import (
     measure_chat,
     measure_retrieval,
 )
-from evaluation.run_store import Answered, Failed
+from evaluation.run_store import (
+    Answered,
+    CompletedDirectSearch,
+    DeclaredBasis,
+    Failed,
+    FailedDirectSearch,
+)
 from src.config import AgentSettings
-from src.infrastructure.retrieval.sqlite_retriever import SqliteVectorRetriever
+from src.infrastructure.retrieval.sqlite_retriever import (
+    SqliteKeywordRetriever,
+    SqliteVectorRetriever,
+)
 from src.main import create_app
 from tests.conftest import FakeEmbedder
 from tests.evaluation.conftest import (
@@ -68,8 +77,9 @@ async def test_検索と出典と要求の回数とトークンを記録する(
     assert measured.request_count == 3
     assert [search.tool_name for search in measured.searches] == ["vector_search"]
     assert measured.searches[0].block_ids == tuple(found.block_id for found in returned)
-    assert measured.cited_block_ids == (returned[0].block_id,)
-    assert measured.basis_declared
+    assert measured.basis == DeclaredBasis(
+        rejected_id_count=0, cited_block_ids=(returned[0].block_id,)
+    )
     assert measured.input_tokens > 0
     assert measured.output_tokens > 0
     assert 0 < measured.first_answer_text_s <= measured.completed_s
@@ -143,4 +153,26 @@ async def test_講義を絞った質問はチャットでも検索だけでも�
     assert isinstance(measured, Answered)
     prob_only = {UUID(block_ids["prob.txt"])}
     assert set(measured.searches[0].block_ids) == prob_only
+    assert isinstance(direct, CompletedDirectSearch)
     assert set(direct.block_ids) == prob_only
+
+
+async def test_検索だけの失敗は理由を残してほかの検索を続ける(
+    index_conn: sqlite3.Connection,
+) -> None:
+    class DisconnectedEmbedder(FakeEmbedder):
+        async def embed(self, _text: str) -> list[float]:
+            raise ConnectionError("接続できない")
+
+    searches = await measure_retrieval(
+        unanswerable("a"),
+        {
+            "vector": SqliteVectorRetriever(index_conn, DisconnectedEmbedder()),
+            "keyword": SqliteKeywordRetriever(index_conn),
+        },
+    )
+
+    assert searches == (
+        FailedDirectSearch(retriever="vector", reason="ConnectionError: 接続できない"),
+        CompletedDirectSearch(retriever="keyword", block_ids=()),
+    )

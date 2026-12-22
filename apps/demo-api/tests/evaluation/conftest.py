@@ -19,7 +19,8 @@ from evaluation.run_store import (
     Answered,
     CaseResult,
     ChatSearch,
-    DirectSearch,
+    CompletedDirectSearch,
+    DeclaredBasis,
     Failed,
     Run,
     RunManifest,
@@ -149,7 +150,11 @@ def unanswerable(case_id: str) -> EvalCase:
 
 
 def answered(
-    *, searches: Sequence[Sequence[int]] = (), cited: Sequence[int] = (), **overrides: object
+    *,
+    searches: Sequence[Sequence[int]] = (),
+    cited: Sequence[int] = (),
+    rejected_id_count: int = 0,
+    **overrides: object,
 ) -> Answered:
     fields: dict = {
         "answer": "回答",
@@ -164,9 +169,9 @@ def answered(
             for blocks in searches
         ),
         "failed_search_count": 0,
-        "basis_declared": True,
-        "rejected_id_count": 0,
-        "cited_block_ids": tuple(map(block, cited)),
+        "basis": DeclaredBasis(
+            rejected_id_count=rejected_id_count, cited_block_ids=tuple(map(block, cited))
+        ),
     }
     return Answered(**(fields | overrides))
 
@@ -182,8 +187,8 @@ def result(
         case_id=case_id,
         chat=chat,
         direct_searches=(
-            DirectSearch(retriever="keyword", block_ids=tuple(map(block, keyword))),
-            DirectSearch(retriever="vector", block_ids=tuple(map(block, vector))),
+            CompletedDirectSearch(retriever="keyword", block_ids=tuple(map(block, keyword))),
+            CompletedDirectSearch(retriever="vector", block_ids=tuple(map(block, vector))),
         ),
     )
 

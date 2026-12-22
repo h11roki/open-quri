@@ -27,7 +27,16 @@ from quri_chat_core.domain.value_objects.user_id import UserId
 from quri_chat_core.retriever import Retriever
 
 from evaluation.cases import EvalCase
-from evaluation.run_store import Answered, ChatSearch, DirectSearch, Failed, RetrieverName
+from evaluation.run_store import (
+    Answered,
+    ChatSearch,
+    CompletedDirectSearch,
+    DeclaredBasis,
+    DirectSearch,
+    Failed,
+    FailedDirectSearch,
+    RetrieverName,
+)
 from src.application.chat import ChatInput, ChatUseCase
 from src.infrastructure.embeddings import Embedder
 from src.infrastructure.llm_provider import LlmProvider
@@ -138,11 +147,19 @@ async def measure_chat(
                     completed_s = elapsed_s
                     trace = _read_trace(trace_file, sequence_id)
     except AgentRunError as e:
-        return Failed(reason=f"{type(e).__name__}: {e}", request_count=counter.take())
+        return Failed(
+            reason=_describe(e),
+            request_count=counter.take(),
+            failed_search_count=failed_search_count,
+        )
 
     request_count = counter.take()
     if first_text_s is None or first_answer_text_s is None:
-        return Failed(reason="最後の検索のあとに回答の本文が無い", request_count=request_count)
+        return Failed(
+            reason="最後の検索のあとに回答の本文が無い",
+            request_count=request_count,
+            failed_search_count=failed_search_count,
+        )
     basis = trace["answer_basis"]
     return Answered(
         answer="".join(texts),
@@ -161,14 +178,17 @@ async def measure_chat(
             if call["name"] in _SEARCH_TOOL_NAMES
         ),
         failed_search_count=failed_search_count,
-        basis_declared=basis["declared"],
-        rejected_id_count=len(basis["rejected"]) if basis["declared"] else 0,
-        cited_block_ids=tuple(UUID(citation["block_id"]) for citation in trace["citations"]),
+        basis=DeclaredBasis(
+            rejected_id_count=len(basis["rejected"]),
+            cited_block_ids=tuple(UUID(citation["block_id"]) for citation in trace["citations"]),
+        )
+        if basis["declared"]
+        else None,
     )
 
 
 def _read_trace(trace_file: Path, sequence_id: SequenceId) -> dict[str, Any]:
-    trace = json.loads(trace_file.read_text(encoding="utf-8").splitlines()[-1])
+    trace = json.loads(trace_file.read_text(encoding="utf-8").rstrip("\n").split("\n")[-1])
     if trace["sequence_id"] != str(sequence_id.value):
         raise RuntimeError(f"この質問のトレースがありません: {trace_file}")
     return trace
@@ -177,16 +197,30 @@ def _read_trace(trace_file: Path, sequence_id: SequenceId) -> dict[str, Any]:
 async def measure_retrieval(
     case: EvalCase, retrievers: Mapping[RetrieverName, Retriever]
 ) -> tuple[DirectSearch, ...]:
-    """質問文をそのまま各検索に渡す。LLM の検索語の選び方に左右されない検索の質を見る"""
+    """質問文をそのまま各検索に渡す。LLM の検索語の選び方に左右されない検索の質を見る。
+
+    埋め込みの API の例外は提供元ごとに型が違う。1 回の失敗で、測り終えた回答まで捨てないよう、
+    どの例外も失敗として記録し、件数を表に出す。
+    """
     lecture = case.lecture
     searches: list[DirectSearch] = []
     for name, retriever in retrievers.items():
-        blocks = await retriever.search(
-            case.question,
-            course_slug=lecture.course_slug if lecture else None,
-            lecture_slug=lecture.lecture_slug if lecture else None,
-        )
+        try:
+            blocks = await retriever.search(
+                case.question,
+                course_slug=lecture.course_slug if lecture else None,
+                lecture_slug=lecture.lecture_slug if lecture else None,
+            )
+        except Exception as e:
+            searches.append(FailedDirectSearch(retriever=name, reason=_describe(e)))
+            continue
         searches.append(
-            DirectSearch(retriever=name, block_ids=tuple(block.block_id for block in blocks))
+            CompletedDirectSearch(
+                retriever=name, block_ids=tuple(block.block_id for block in blocks)
+            )
         )
     return tuple(searches)
+
+
+def _describe(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"

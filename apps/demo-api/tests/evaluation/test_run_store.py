@@ -9,8 +9,12 @@ from tests.evaluation.conftest import answerable, answered, manifest, result, ru
 
 CASES = (answerable("a", {1, 2}, {3}), unanswerable("b"))
 RESULTS = (
-    result("a", answered(searches=[[1, 2]], cited=[1]), vector=[3]),
-    result("b", Failed(reason="ModelHTTPError", request_count=2)),
+    result(
+        "a",
+        answered(searches=[[1, 2]], cited=[1], answer="行\u2028区切り\u0085を含む回答"),
+        vector=[3],
+    ),
+    result("b", Failed(reason="ModelHTTPError", request_count=2, failed_search_count=1)),
 )
 
 

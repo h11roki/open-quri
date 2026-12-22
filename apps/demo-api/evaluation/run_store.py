@@ -7,7 +7,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, ValidationError
@@ -46,15 +46,32 @@ class ChatSearch(FrozenModel):
     block_ids: tuple[UUID, ...]
 
 
-class DirectSearch(FrozenModel):
+class CompletedDirectSearch(FrozenModel):
     """質問文をそのまま渡した検索 1 回。block_ids は返った順"""
 
+    type: Literal["completed"] = "completed"
     retriever: RetrieverName
     block_ids: tuple[UUID, ...]
 
 
+class FailedDirectSearch(FrozenModel):
+    type: Literal["failed"] = "failed"
+    retriever: RetrieverName
+    reason: str
+
+
+DirectSearch = Annotated[CompletedDirectSearch | FailedDirectSearch, Field(discriminator="type")]
+
+
+class DeclaredBasis(FrozenModel):
+    """モデルが申告した根拠のうち、出典に出したブロックと、外した ID の数"""
+
+    rejected_id_count: int
+    cited_block_ids: tuple[UUID, ...]
+
+
 class Answered(FrozenModel):
-    """答え終えた質問。時間は質問を受けてからの秒数"""
+    """答え終えた質問。時間は質問を受けてからの秒数。basis が None なら根拠の申告が無い"""
 
     type: Literal["answered"] = "answered"
     answer: str
@@ -66,9 +83,7 @@ class Answered(FrozenModel):
     output_tokens: int
     searches: tuple[ChatSearch, ...]
     failed_search_count: int
-    basis_declared: bool
-    rejected_id_count: int
-    cited_block_ids: tuple[UUID, ...]
+    basis: DeclaredBasis | None
 
 
 class Failed(FrozenModel):
@@ -77,6 +92,7 @@ class Failed(FrozenModel):
     type: Literal["failed"] = "failed"
     reason: str
     request_count: int
+    failed_search_count: int
 
 
 class CaseResult(FrozenModel):
@@ -126,7 +142,8 @@ def load_run(run_dir: Path) -> Run:
         )
         results = tuple(
             CaseResult.model_validate_json(line)
-            for line in (run_dir / _RESULTS_FILE).read_text(encoding="utf-8").splitlines()
+            for line in (run_dir / _RESULTS_FILE).read_text(encoding="utf-8").split("\n")
+            if line
         )
     except (OSError, ValidationError) as e:
         raise RunStoreError(f"実行の結果を読めません: {run_dir}: {e}") from e

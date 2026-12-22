@@ -96,3 +96,12 @@ def test_評価セットの形が違うと行番号を示して終了コード1�
     assert exit_code == 1
     assert "broken.jsonl:1" in capsys.readouterr().err
     assert not (tmp_path / "run").exists()
+
+
+def test_設定が読めなければ案内を出して終了コード1を返す(
+    cases_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "unknown")
+
+    assert main(["run", "--cases", str(cases_path)]) == 1
+    assert "llm_provider" in capsys.readouterr().err

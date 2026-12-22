@@ -109,3 +109,12 @@ def test_索引に無いブロックと講義を断る(index_conn: sqlite3.Conne
         find_citable_evidence([unknown_block], index_conn)
     with pytest.raises(CasesError, match="講義"):
         find_citable_evidence([unknown_lecture], index_conn)
+
+
+def test_絞った講義の外にある正解を断る(
+    index_conn: sqlite3.Connection, block_ids: dict[str, str]
+) -> None:
+    case = EvalCase.model_validate(_case(_answerable([block_ids["prob.txt"]]), lecture=LECTURE))
+
+    with pytest.raises(CasesError, match="絞った講義の外"):
+        find_citable_evidence([case], index_conn)

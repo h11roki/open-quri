@@ -79,7 +79,7 @@ def load_cases(path: Path) -> tuple[EvalCase, ...]:
         CasesError: ファイルを読めない、空、形が違う、ID が重複している
     """
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     except (OSError, UnicodeDecodeError) as e:
         raise CasesError(f"評価セットを読めません: {path}: {e}") from e
 
@@ -105,12 +105,13 @@ def find_citable_evidence(
     """正解のブロックのうち、出典に出せる（表示可の教材の）ものを返す。
 
     Raises:
-        CasesError: 正解のブロックか、絞った講義が教材索引に無い
+        CasesError: 正解のブロックか絞った講義が教材索引に無い、正解が絞った講義の外にある
     """
-    visible_by_id = {
-        UUID(row["id"]): bool(row["visible"])
+    blocks = {
+        UUID(row["id"]): row
         for row in index_conn.execute(
-            "SELECT b.id, m.visible FROM blocks b JOIN materials m ON m.id = b.material_id"
+            "SELECT b.id, m.visible, m.course_slug, m.lecture_slug "
+            "FROM blocks b JOIN materials m ON m.id = b.material_id"
         )
     }
     lectures = {
@@ -124,8 +125,13 @@ def find_citable_evidence(
         if isinstance(case.expectation, Unanswerable):
             continue
         for block_id in frozenset().union(*case.expectation.evidence):
-            if block_id not in visible_by_id:
+            block = blocks.get(block_id)
+            if block is None:
                 raise CasesError(f"{case.id}: 正解のブロックが教材索引にありません: {block_id}")
-            if visible_by_id[block_id]:
+            if case.lecture and case.lecture != Lecture(
+                course_slug=block["course_slug"], lecture_slug=block["lecture_slug"]
+            ):
+                raise CasesError(f"{case.id}: 正解のブロックが絞った講義の外にあります: {block_id}")
+            if block["visible"]:
                 citable.add(block_id)
     return frozenset(citable)

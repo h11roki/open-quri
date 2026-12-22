@@ -7,7 +7,16 @@ from uuid import UUID
 
 from evaluation.cases import Answerable, EvalCase, EvidenceGroup, Unanswerable
 from evaluation.prices import MODEL_PRICES
-from evaluation.run_store import Answered, CaseResult, Failed, RetrieverName, Run
+from evaluation.run_store import (
+    Answered,
+    CaseResult,
+    Failed,
+    FailedDirectSearch,
+    RetrieverName,
+    Run,
+)
+
+DIRECT_SEARCH_TOP_K = 5
 
 
 class Unit(Enum):
@@ -44,8 +53,11 @@ def score_run(run: Run) -> RunScore:
             *_cost_metrics(run.results, model_name=run.manifest.model_name),
         ),
         failed_question_count=sum(isinstance(chat, Failed) for chat in chats),
-        failed_search_count=sum(
-            chat.failed_search_count for chat in chats if isinstance(chat, Answered)
+        failed_search_count=sum(chat.failed_search_count for chat in chats)
+        + sum(
+            isinstance(search, FailedDirectSearch)
+            for result in run.results
+            for search in result.direct_searches
         ),
     )
 
@@ -80,6 +92,8 @@ def _retrieval_metrics(pairs: _Pairs) -> Iterator[Metric]:
     direct_rank: dict[RetrieverName, dict[str, float]] = {"keyword": {}, "vector": {}}
     for case_id, expectation, result in _answerable(pairs):
         for search in result.direct_searches:
+            if isinstance(search, FailedDirectSearch):
+                continue
             direct_recall[search.retriever][case_id] = _recall(
                 expectation.evidence, search.block_ids
             )
@@ -87,7 +101,7 @@ def _retrieval_metrics(pairs: _Pairs) -> Iterator[Metric]:
                 expectation.evidence, search.block_ids
             )
     for name, values in direct_recall.items():
-        yield Metric(f"検索だけの再現率@5({name})", Unit.RATIO, values)
+        yield Metric(f"検索だけの再現率@{DIRECT_SEARCH_TOP_K}({name})", Unit.RATIO, values)
     for name, values in direct_rank.items():
         yield Metric(f"検索だけの MRR({name})", Unit.RATIO, values)
 
@@ -111,7 +125,7 @@ def _citation_metrics(pairs: _Pairs, *, citable: frozenset[UUID]) -> Iterator[Me
     for case_id, expectation, result in _answerable(pairs):
         if not isinstance(result.chat, Answered):
             continue
-        cited = result.chat.cited_block_ids
+        cited = _cited_blocks(result.chat)
         if cited:
             relevant = frozenset().union(*expectation.evidence)
             precision[case_id] = sum(block_id in relevant for block_id in cited) / len(cited)
@@ -122,19 +136,24 @@ def _citation_metrics(pairs: _Pairs, *, citable: frozenset[UUID]) -> Iterator[Me
     yield Metric("出典の再現率", Unit.RATIO, recall)
 
     results = [result for _, result in pairs]
+    yield _answered_metric(results, "申告なしの割合", Unit.RATIO, lambda chat: chat.basis is None)
     yield _answered_metric(
-        results, "申告なしの割合", Unit.RATIO, lambda chat: not chat.basis_declared
-    )
-    yield _answered_metric(
-        results, "外された ID の数", Unit.COUNT, lambda chat: chat.rejected_id_count
+        results,
+        "外された ID の数",
+        Unit.COUNT,
+        lambda chat: chat.basis.rejected_id_count if chat.basis else 0,
     )
     unanswerable = [result for case, result in pairs if isinstance(case.expectation, Unanswerable)]
     yield _answered_metric(
         unanswerable,
         "答えが無い質問に付いた出典の数",
         Unit.COUNT,
-        lambda chat: len(chat.cited_block_ids),
+        lambda chat: len(_cited_blocks(chat)),
     )
+
+
+def _cited_blocks(chat: Answered) -> tuple[UUID, ...]:
+    return chat.basis.cited_block_ids if chat.basis else ()
 
 
 def _time_metrics(results: Sequence[CaseResult]) -> Iterator[Metric]:
