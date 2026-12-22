@@ -1,0 +1,45 @@
+"""実行の保存と読み込みのテスト"""
+
+from pathlib import Path
+
+import pytest
+
+from evaluation.run_store import Failed, RunStoreError, append_result, create_run, load_run
+from tests.evaluation.conftest import answerable, answered, manifest, result, run, unanswerable
+
+CASES = (answerable("a", {1, 2}, {3}), unanswerable("b"))
+RESULTS = (
+    result("a", answered(searches=[[1, 2]], cited=[1]), vector=[3]),
+    result("b", Failed(reason="ModelHTTPError", request_count=2)),
+)
+
+
+def test_保存した実行を読むと同じ内容に戻る(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "first"
+
+    create_run(run_dir, manifest(), CASES)
+    for one in RESULTS:
+        append_result(run_dir, one)
+
+    assert load_run(run_dir) == run(CASES, RESULTS)
+
+
+def test_既にあるディレクトリには書かない(tmp_path: Path) -> None:
+    with pytest.raises(RunStoreError, match="既にあります"):
+        create_run(tmp_path, manifest(), CASES)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_途中で止まった実行を断る(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    create_run(run_dir, manifest(), CASES)
+    append_result(run_dir, RESULTS[0])
+
+    with pytest.raises(RunStoreError, match="質問 2 件に対して結果が 1 件"):
+        load_run(run_dir)
+
+
+def test_実行ではないディレクトリを断る(tmp_path: Path) -> None:
+    with pytest.raises(RunStoreError, match="読めません"):
+        load_run(tmp_path)
