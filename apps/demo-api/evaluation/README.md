@@ -44,7 +44,7 @@ uv run python -m evaluation run --cases data/eval/cases.jsonl
 - `rephrased`: 教材と違う言葉で尋ねる質問なら `true`
 - 答えが無い質問の `expectation` は `{"type": "unanswerable"}` だけを書く
 
-索引に無いブロック ID や講義があると、測る前に止まります。
+索引に無いブロック ID や講義、絞った講義の外にある正解があると、測る前に止まります。
 
 ## 単価
 
