@@ -34,6 +34,7 @@ from evaluation.report import (
 from evaluation.run_store import (
     CaseResult,
     Judge,
+    Run,
     RunManifest,
     RunStoreError,
     append_result,
@@ -241,7 +242,7 @@ def _run(
         index_conn.close()
     if ready_judge:
         return _judge([run_dir], ready_judge, index_path=index_path)
-    return _report(run_dir)
+    return _report(run_dir, load_measured_run(run_dir))
 
 
 def _judge(run_dirs: list[Path], ready_judge: _ReadyJudge, *, index_path: Path) -> int:
@@ -259,7 +260,7 @@ def _judge(run_dirs: list[Path], ready_judge: _ReadyJudge, *, index_path: Path) 
     finally:
         index_conn.close()
 
-    unjudged: list[Path] = []
+    judged_dirs: set[Path] = set()
 
     async def judge_all() -> None:
         for run_dir, run in runs.items():
@@ -273,17 +274,20 @@ def _judge(run_dirs: list[Path], ready_judge: _ReadyJudge, *, index_path: Path) 
                 )
             except JudgeError as e:
                 print(f"エラー: {run_dir}: {e}", file=sys.stderr)
-                unjudged.append(run_dir)
-                continue
+                print("続けても失敗するとみなし、残りの採点をやめます", file=sys.stderr)
+                return
             save_judgement(run_dir, judgement)
+            judged_dirs.add(run_dir)
 
     asyncio.run(judge_all())
-    exit_code = max(_report(run_dir) for run_dir in runs)
-    return 1 if unjudged else exit_code
+    exit_code = max(
+        _report(run_dir, load_run(run_dir) if run_dir in judged_dirs else run)
+        for run_dir, run in runs.items()
+    )
+    return exit_code if len(judged_dirs) == len(runs) else 1
 
 
-def _report(run_dir: Path) -> int:
-    run = load_run(run_dir)
+def _report(run_dir: Path, run: Run) -> int:
     score = score_run(run)
     print(format_run_table(run, score))
     print(f"\n保存先: {run_dir}")

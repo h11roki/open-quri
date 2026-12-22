@@ -193,13 +193,13 @@ def test_検索で返ったブロックが索引に無ければ採点しない(i
         )
 
 
-@pytest.mark.parametrize("changed", ["_tagged", "_block_text"])
+@pytest.mark.parametrize("changed", ["_tagged", "_block_text", "_join_key_points", "_join_blocks"])
 def test_モデルに渡す材料の形が変われば別の採点器とみなす(
     changed: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = identify_judge(provider="bedrock", model_name="model")
     assert identify_judge(provider="bedrock", model_name="model") == before
 
-    monkeypatch.setattr(judge_module, changed, lambda label, text: f"{label}: {text}")
+    monkeypatch.setattr(judge_module, changed, lambda *texts: str(texts))
 
     assert identify_judge(provider="bedrock", model_name="model") != before

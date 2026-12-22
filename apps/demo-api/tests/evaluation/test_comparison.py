@@ -371,7 +371,7 @@ def test_採点していない実行どうしの比較には品質の判定が�
                 question_count=1,
                 judge=JUDGE.model_copy(update={"prompt_sha256": "other"}),
             ),
-            id="指示文が違う",
+            id="採点器が違う",
         ),
         pytest.param(_timed_run(1, {"q0": 1.0}), id="採点していない"),
     ],

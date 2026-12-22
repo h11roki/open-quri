@@ -4,6 +4,7 @@
 教材を公開しないため、リポジトリに入れない。
 """
 
+import shutil
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
@@ -21,7 +22,6 @@ _MANIFEST_FILE = "manifest.json"
 _CASES_FILE = "cases.jsonl"
 _RESULTS_FILE = "results.jsonl"
 _JUDGEMENT_FILE = "judgement.json"
-_PREVIOUS_JUDGEMENT_FILE = "judgement.previous.json"
 
 
 class RunStoreError(Exception):
@@ -190,12 +190,13 @@ def append_result(run_dir: Path, result: CaseResult) -> None:
 
 
 def save_judgement(run_dir: Path, judgement: RunJudgement) -> None:
-    """採点を保存する。前の採点は 1 つだけ別のファイルに残す"""
+    """採点を保存する。前の採点は judgement.<番号>.json に残す"""
     written = run_dir / f"{_JUDGEMENT_FILE}.tmp"
     written.write_text(judgement.model_dump_json(indent=2), encoding="utf-8")
     current = run_dir / _JUDGEMENT_FILE
     if current.exists():
-        current.replace(run_dir / _PREVIOUS_JUDGEMENT_FILE)
+        previous_count = len(list(run_dir.glob("judgement.*.json")))
+        shutil.copyfile(current, run_dir / f"judgement.{previous_count + 1}.json")
     written.replace(current)
 
 

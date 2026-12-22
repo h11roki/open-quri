@@ -46,17 +46,21 @@ def test_保存した実行を読むと同じ内容に戻る(tmp_path: Path) -> 
     assert load_run(run_dir) == run(CASES, RESULTS)
 
 
-def test_採点し直すと置き換わり前の採点は別のファイルに残る(tmp_path: Path) -> None:
+def test_採点し直すと置き換わり前の採点は番号を付けて全部残る(tmp_path: Path) -> None:
     run_dir = _save_run(tmp_path)
     first = judgement({"a": (Grade.FAIL, None)})
     second = judgement({"a": (Grade.PASS, Grade.UNSURE)})
+    third = judgement({"a": (Grade.PASS, Grade.PASS)})
 
     save_judgement(run_dir, first)
     assert load_run(run_dir).judgement == first
     save_judgement(run_dir, second)
     assert load_run(run_dir).judgement == second
-    previous = (run_dir / "judgement.previous.json").read_text(encoding="utf-8")
-    assert RunJudgement.model_validate_json(previous) == first
+    save_judgement(run_dir, third)
+    assert load_run(run_dir).judgement == third
+    for name, saved in (("judgement.1.json", first), ("judgement.2.json", second)):
+        text = (run_dir / name).read_text(encoding="utf-8")
+        assert RunJudgement.model_validate_json(text) == saved
 
 
 def test_回答が出た質問と採点がそろわない実行を断る(tmp_path: Path) -> None:

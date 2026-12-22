@@ -113,10 +113,11 @@ def test_1件も採点できなければ前の採点を残して理由を出す(
         ),
     )
 
-    error = capsys.readouterr().err
+    captured = capsys.readouterr()
     assert exit_code == 1
-    assert "429" in error
-    assert str(run_dir) in error
+    assert "429" in captured.err
+    assert str(run_dir) in captured.err
+    assert "採点: なし" in captured.out.split("保存先")[-2]
     assert load_run(run_dir).judgement == before
 
 
@@ -141,32 +142,41 @@ def test_1件も採点できなくても測った結果の表は出す(
     assert "| 失敗した質問 | 0 件 |" in output
 
 
-def test_1つの実行を採点できなくても残りの実行を採点する(
-    run_dir: Path, cases_path: Path, eval_settings: AgentSettings, tmp_path: Path
+def test_1件も採点できない実行があれば残りの採点をやめ全部の表を出す(
+    run_dir: Path,
+    cases_path: Path,
+    eval_settings: AgentSettings,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    second = tmp_path / "second"
-    main(
-        ["run", "--cases", str(cases_path), "--output-dir", str(second)],
-        settings=eval_settings,
-        llm_provider=FakeLlmProvider(make_searching_model()),
-    )
+    others = [tmp_path / "second", tmp_path / "third"]
+    for other in others:
+        main(
+            ["run", "--cases", str(cases_path), "--output-dir", str(other)],
+            settings=eval_settings,
+            llm_provider=FakeLlmProvider(make_searching_model()),
+        )
+    (others[0] / "judgement.json").write_text("{", encoding="utf-8")
+    capsys.readouterr()
     prompts: list[str] = []
 
-    def fail_for_first_run(prompt: str) -> Grade:
+    def fail_after_first_run(prompt: str) -> Grade:
         prompts.append(prompt)
-        if len(prompts) <= 4:
+        if len(prompts) > 4:
             raise ConnectionError
         return Grade.PASS
 
     exit_code = main(
-        ["judge", str(run_dir), str(second), *JUDGE_ARGS],
+        ["judge", str(run_dir), *map(str, others), *JUDGE_ARGS],
         settings=eval_settings,
-        judge_llm_provider=_judge_provider(fail_for_first_run),
+        judge_llm_provider=_judge_provider(fail_after_first_run),
     )
 
+    output = capsys.readouterr().out
     assert exit_code == 1
-    assert load_run(run_dir).judgement is None
-    assert load_run(second).judgement is not None
+    assert len(prompts) == 8
+    assert output.count("| 正答率 | 100.0% |") == 1
+    assert output.count("採点: なし") == 2
 
 
 def test_壊れた採点は採点し直せる(run_dir: Path, eval_settings: AgentSettings) -> None:
