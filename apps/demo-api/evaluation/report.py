@@ -31,10 +31,11 @@ def format_run_table(run: Run, score: RunScore) -> str:
         "|---|---|---|---|---|",
         *(_metric_row(metric) for metric in score.metrics),
         "",
-        "| 失敗 | 件数 |",
+        "| 失敗と注意 | 件数 |",
         "|---|---|",
         f"| 失敗した質問 | {score.failed_question_count} 件 |",
         f"| 失敗した検索 | {score.failed_search_count} 件 |",
+        f"| 最後の検索のあとに本文が無い質問 | {score.no_text_after_last_search_count} 件 |",
     ]
     return "\n".join(lines)
 

@@ -83,6 +83,7 @@ class Answered(FrozenModel):
     output_tokens: int
     searches: tuple[ChatSearch, ...]
     failed_search_count: int
+    text_after_last_search: bool
     basis: DeclaredBasis | None
 
 

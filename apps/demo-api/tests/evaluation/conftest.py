@@ -169,6 +169,7 @@ def answered(
             for blocks in searches
         ),
         "failed_search_count": 0,
+        "text_after_last_search": True,
         "basis": DeclaredBasis(
             rejected_id_count=rejected_id_count, cited_block_ids=tuple(map(block, cited))
         ),

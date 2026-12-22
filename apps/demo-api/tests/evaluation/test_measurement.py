@@ -96,6 +96,7 @@ async def test_検索の前に出た文は画面の最初の文字にだけ数�
 
     assert isinstance(measured, Answered)
     assert measured.answer == "教材を調べます。回答です。"
+    assert measured.text_after_last_search
     assert measured.first_text_s < measured.first_answer_text_s
 
 
@@ -136,6 +137,7 @@ async def test_最後の検索のあとに本文が無ければ直前に出た�
 
     assert isinstance(measured, Answered)
     assert measured.answer.strip() == "教材を調べます。回答です。"
+    assert not measured.text_after_last_search
     assert len(measured.searches) == 2
     assert measured.first_answer_text_s - measured.first_text_s >= _PAUSE_IN_TEXT_S
     assert measured.completed_s - measured.first_answer_text_s >= _PAUSE_IN_TEXT_S

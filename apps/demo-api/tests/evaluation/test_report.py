@@ -2,6 +2,7 @@
 
 from evaluation.metrics import score_run
 from evaluation.report import format_run_table, percentile_95
+from evaluation.run_store import Failed
 from tests.evaluation.conftest import answered, result, run, unanswerable
 
 
@@ -23,6 +24,21 @@ def test_平均と中央値と95パーセンタイルを単位つきで並べる
     assert "| 1 質問あたりの費用 | $0.000084 | $0.000084 | $0.000084 | 3 |" in table
     assert "| 根拠の再現率 | - | - | - | 0 |" in table
     assert "評価セット: 3 件（教材に答えが無い 3）" in table
+
+
+def test_最後の検索のあとに本文が無い質問の件数を出す() -> None:
+    target = run(
+        [unanswerable("a"), unanswerable("b"), unanswerable("c")],
+        [
+            result("a", answered(text_after_last_search=False)),
+            result("b", answered()),
+            result("c", Failed(reason="", request_count=1, failed_search_count=0)),
+        ],
+    )
+
+    table = format_run_table(target, score_run(target))
+
+    assert "| 最後の検索のあとに本文が無い質問 | 1 件 |" in table
 
 
 def test_未コミットの変更がある実行を表で見分けられる() -> None:

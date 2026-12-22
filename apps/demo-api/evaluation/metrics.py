@@ -40,6 +40,7 @@ class RunScore:
     metrics: tuple[Metric, ...]
     failed_question_count: int
     failed_search_count: int
+    no_text_after_last_search_count: int
 
 
 def score_run(run: Run) -> RunScore:
@@ -58,6 +59,9 @@ def score_run(run: Run) -> RunScore:
             isinstance(search, FailedDirectSearch)
             for result in run.results
             for search in result.direct_searches
+        ),
+        no_text_after_last_search_count=sum(
+            isinstance(chat, Answered) and not chat.text_after_last_search for chat in chats
         ),
     )
 
