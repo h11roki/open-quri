@@ -246,7 +246,8 @@ def parse_sse_events(body: str) -> list[dict]:
 
 @pytest.fixture
 def isolated_aws(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """開発者の AWS の設定と認証情報を読まないようにし、空の設定ファイルのパスを返す"""
+    """開発者の .env と AWS の設定を読まないようにし、空の AWS の設定ファイルのパスを返す"""
+    monkeypatch.chdir(tmp_path)
     for name in [name for name in os.environ if name.startswith("AWS_")]:
         monkeypatch.delenv(name)
     config_file = tmp_path / "aws-config"

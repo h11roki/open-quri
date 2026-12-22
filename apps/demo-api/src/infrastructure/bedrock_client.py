@@ -12,7 +12,8 @@ def create_bedrock_client(*, profile: str, region: str) -> BaseClient:
     エラーしか出ないため、起動時に確かめる。
 
     Raises:
-        RuntimeError: 認証情報を取得できない場合（ログインの方法を案内する）
+        RuntimeError: 認証情報を取得できない場合（ログインの方法を案内する）、
+            またはリージョンが正しくない場合
     """
     try:
         session = boto3.Session(profile_name=profile or None, region_name=region)
@@ -22,7 +23,10 @@ def create_bedrock_client(*, profile: str, region: str) -> BaseClient:
         credentials.get_frozen_credentials()
     except (BotoCoreError, ClientError) as e:
         raise RuntimeError(_credentials_error(profile, str(e))) from e
-    return session.client("bedrock-runtime")
+    try:
+        return session.client("bedrock-runtime")
+    except (BotoCoreError, ValueError) as e:
+        raise RuntimeError(f"AWS_REGION の値 {region!r} では Bedrock に接続できません: {e}") from e
 
 
 def _credentials_error(profile: str, reason: str) -> str:

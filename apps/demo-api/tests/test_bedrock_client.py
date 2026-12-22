@@ -50,3 +50,14 @@ class TestCreateBedrockClient:
     def test_認証情報がどこにもなければAWS_PROFILEの設定も案内する(self) -> None:
         with pytest.raises(RuntimeError, match="AWS_PROFILE"):
             create_bedrock_client(profile="", region="us-east-1")
+
+    @pytest.mark.parametrize("region", ["", "us-east-1 "], ids=["空", "末尾に空白"])
+    def test_リージョンが正しくなければAWS_REGIONを示す(
+        self, isolated_aws: Path, region: str
+    ) -> None:
+        isolated_aws.write_text(
+            "[default]\naws_access_key_id = fake\naws_secret_access_key = fake\n", encoding="utf-8"
+        )
+
+        with pytest.raises(RuntimeError, match="AWS_REGION"):
+            create_bedrock_client(profile="", region=region)
