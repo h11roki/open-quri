@@ -105,3 +105,23 @@ def test_設定が読めなければ案内を出して終了コード1を返す(
 
     assert main(["run", "--cases", str(cases_path)]) == 1
     assert "llm_provider" in capsys.readouterr().err
+
+
+def test_未コミットの変更があれば測る前に知らせる(
+    cases_path: Path,
+    eval_settings: AgentSettings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("evaluation.__main__._git", lambda *_args: "changed")
+
+    main(
+        ["run", "--cases", str(cases_path), "--output-dir", str(tmp_path / "run")],
+        settings=eval_settings,
+        llm_provider=FakeLlmProvider(make_searching_model()),
+    )
+
+    warning, first_progress = capsys.readouterr().err.split("\n")[:2]
+    assert "未コミットの変更" in warning
+    assert first_progress.startswith("1/2")

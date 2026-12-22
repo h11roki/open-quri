@@ -3,9 +3,9 @@
 import random
 import statistics
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
-from itertools import combinations
+from uuid import UUID
 
 from evaluation.metrics import Metric, RunScore, Unit, score_run
 from evaluation.run_store import Run, RunManifest
@@ -35,12 +35,23 @@ class Interval:
 
 @dataclass(frozen=True)
 class PairedMeans:
-    """前後の両方に値がある質問だけの平均。interval は差（後 − 前）の平均の 95% 区間"""
+    """前後のすべての回で値がある質問だけの、回ごとの平均。
 
-    case_ids: frozenset[str]
-    before_mean: float
-    after_mean: float
+    interval は、質問ごとの差（後 − 前）の平均の 95% 区間。質問が 1 件なら None。
+    """
+
+    question_count: int
+    before_run_means: tuple[float, ...]
+    after_run_means: tuple[float, ...]
     interval: Interval | None
+
+    @property
+    def before_mean(self) -> float:
+        return statistics.fmean(self.before_run_means)
+
+    @property
+    def after_mean(self) -> float:
+        return statistics.fmean(self.after_run_means)
 
 
 @dataclass(frozen=True)
@@ -74,12 +85,12 @@ class RunsComparison:
 def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparison:
     """
     Raises:
-        ComparisonError: 評価セットか出典に出せる正解が違う、同じ側の実行が同じ条件だと言えない、
-            同じ実行が 2 回ある
+        ComparisonError: 評価セットが違う、同じ側の実行が同じ条件だと言えない、同じ実行が 2 回ある
     """
     _ensure_comparable(before, after)
-    before_scores = [score_run(run) for run in before]
-    after_scores = [score_run(run) for run in after]
+    citable = frozenset.intersection(*(run.manifest.citable_evidence for run in (*before, *after)))
+    before_scores = [_score_with_citable(run, citable) for run in before]
+    after_scores = [_score_with_citable(run, citable) for run in after]
     return RunsComparison(
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
@@ -111,8 +122,6 @@ def _ensure_comparable(before: Sequence[Run], after: Sequence[Run]) -> None:
         raise ComparisonError("評価セットが違う実行は比べられません")
     if len({run.manifest.started_at for run in runs}) < len(runs):
         raise ComparisonError("同じ実行が 2 回渡されています")
-    if len({run.manifest.citable_evidence for run in runs}) > 1:
-        raise ComparisonError("出典に出せる正解が違うので、出典の再現率を比べられません")
     for side, side_runs in (("前", before), ("後", after)):
         if len({_conditions(run.manifest) for run in side_runs}) > 1:
             raise ComparisonError(f"{side}の実行に、条件の違うものが混ざっています")
@@ -124,6 +133,12 @@ def _ensure_comparable(before: Sequence[Run], after: Sequence[Run]) -> None:
 
 def _conditions(manifest: RunManifest) -> str:
     return manifest.model_dump_json(exclude={"started_at", "cases_sha256", "citable_evidence"})
+
+
+def _score_with_citable(run: Run, citable: frozenset[UUID]) -> RunScore:
+    """出典に出せる正解をそろえて計算する。索引の表示可否の違いだけで再現率が動かないようにする"""
+    manifest = run.manifest.model_copy(update={"citable_evidence": citable})
+    return score_run(replace(run, manifest=manifest))
 
 
 def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
@@ -139,73 +154,56 @@ def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
 
 
 def _compare_metric(before: Sequence[Metric], after: Sequence[Metric]) -> MetricComparison:
-    before_values = _mean_by_question(before)
-    after_values = _mean_by_question(after)
-    paired = _pair(before_values, after_values)
+    paired = _pair(before, after)
     metric = before[0]
     return MetricComparison(
         label=metric.label,
         unit=metric.unit,
         paired=paired,
-        verdict=_judge(paired, before, after) if metric.is_primary else Verdict.NOT_JUDGED,
+        verdict=_judge(paired, metric.unit) if metric.is_primary else Verdict.NOT_JUDGED,
     )
 
 
-def _mean_by_question(metrics: Sequence[Metric]) -> dict[str, float]:
-    case_ids = dict.fromkeys(case_id for metric in metrics for case_id in metric.values)
-    return {
-        case_id: statistics.fmean(
-            metric.values[case_id] for metric in metrics if case_id in metric.values
-        )
-        for case_id in case_ids
-    }
-
-
-def _pair(before: dict[str, float], after: dict[str, float]) -> PairedMeans | None:
-    shared = [case_id for case_id in before if case_id in after]
-    if not shared:
+def _pair(before: Sequence[Metric], after: Sequence[Metric]) -> PairedMeans | None:
+    case_ids = [
+        case_id
+        for case_id in before[0].values
+        if all(case_id in metric.values for metric in (*before, *after))
+    ]
+    if not case_ids:
         return None
+    differences = [
+        statistics.fmean(metric.values[case_id] for metric in after)
+        - statistics.fmean(metric.values[case_id] for metric in before)
+        for case_id in case_ids
+    ]
     return PairedMeans(
-        case_ids=frozenset(shared),
-        before_mean=statistics.fmean(before[case_id] for case_id in shared),
-        after_mean=statistics.fmean(after[case_id] for case_id in shared),
-        interval=paired_bootstrap([after[case_id] - before[case_id] for case_id in shared])
-        if len(shared) > 1
-        else None,
+        question_count=len(case_ids),
+        before_run_means=_run_means(before, case_ids),
+        after_run_means=_run_means(after, case_ids),
+        interval=paired_bootstrap(differences) if len(differences) > 1 else None,
     )
 
 
-def _judge(
-    paired: PairedMeans | None, before: Sequence[Metric], after: Sequence[Metric]
-) -> Verdict:
+def _run_means(metrics: Sequence[Metric], case_ids: Sequence[str]) -> tuple[float, ...]:
+    return tuple(
+        statistics.fmean(metric.values[case_id] for case_id in case_ids) for metric in metrics
+    )
+
+
+def _judge(paired: PairedMeans | None, unit: Unit) -> Verdict:
     """主指標はどれも小さいほど良い"""
-    if min(len(before), len(after)) < _REQUIRED_RUN_COUNT:
-        return Verdict.UNDECIDABLE
     if paired is None or paired.interval is None:
         return Verdict.UNDECIDABLE
-    if before[0].unit is Unit.SECONDS:
-        gaps = [_largest_gap_between_runs(side, paired.case_ids) for side in (before, after)]
-        if None in gaps:
-            return Verdict.UNDECIDABLE
-        if abs(paired.after_mean - paired.before_mean) <= max(gaps):
+    sides = (paired.before_run_means, paired.after_run_means)
+    if min(map(len, sides)) < _REQUIRED_RUN_COUNT:
+        return Verdict.UNDECIDABLE
+    if unit is Unit.SECONDS:
+        largest_gap_between_runs = max(max(means) - min(means) for means in sides)
+        if abs(paired.after_mean - paired.before_mean) <= largest_gap_between_runs:
             return Verdict.NO_EVIDENCE
     if paired.interval.upper < 0:
         return Verdict.IMPROVED
     if paired.interval.lower > 0:
         return Verdict.WORSENED
     return Verdict.NO_EVIDENCE
-
-
-def _largest_gap_between_runs(metrics: Sequence[Metric], case_ids: frozenset[str]) -> float | None:
-    """同じ設定の回どうしで、同じ質問の平均がどれだけ動いたかの最大。
-
-    どの 2 回にも共通して答えた質問が無ければ None。
-    """
-    gaps = []
-    for first, second in combinations(metrics, 2):
-        shared = case_ids & first.values.keys() & second.values.keys()
-        if shared:
-            gaps.append(
-                abs(statistics.fmean(second.values[i] - first.values[i] for i in sorted(shared)))
-            )
-    return max(gaps, default=None)

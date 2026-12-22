@@ -14,7 +14,7 @@ from evaluation.comparison import (
     paired_bootstrap,
 )
 from evaluation.run_store import Failed, Run
-from tests.evaluation.conftest import answered, block, result, run, unanswerable
+from tests.evaluation.conftest import answerable, answered, block, result, run, unanswerable
 
 FIRST_ANSWER_TEXT = "回答の最初の文字まで"
 FAILED = Failed(reason="", request_count=1, failed_search_count=0)
@@ -57,26 +57,25 @@ def test_質問ごとに実行の平均を取ってから同じ質問どうし�
 
     paired = _metric(comparison).paired
     assert paired is not None
-    assert paired.case_ids == {"a", "b"}
+    assert paired.question_count == 2
     assert paired.before_mean == 7.5
     assert paired.after_mean == 5.5
     assert paired.interval == Interval(lower=-2.0, upper=-2.0)
 
 
-def test_片方の実行で失敗した質問は値のある実行だけで平均し_全部失敗した質問は外す() -> None:
+def test_どれか1回でも値が無い質問は比べずに外し失敗の件数を出す() -> None:
     comparison = compare_runs(
         before=[
-            _timed_run(0, {"a": 4.0, "b": None, "c": 1.0}),
+            _timed_run(0, {"a": 4.0, "b": 1.0, "c": None}),
             _timed_run(2, {"a": 6.0, "b": None, "c": None}),
         ],
-        after=[_timed_run(1, {"a": 3.0, "b": 100.0, "c": 2.0})],
+        after=[_timed_run(1, {"a": 3.0, "b": 100.0, "c": 100.0})],
     )
 
     paired = _metric(comparison).paired
     assert paired is not None
-    assert paired.case_ids == {"a", "c"}
-    assert paired.before_mean == 3.0
-    assert paired.after_mean == 2.5
+    assert paired.question_count == 1
+    assert (paired.before_mean, paired.after_mean) == (5.0, 3.0)
     assert comparison.before.failed_question_count == 3
     assert comparison.after.failed_question_count == 0
 
@@ -139,13 +138,14 @@ def test_回どうしの差は前後で比べた質問だけで測る() -> None:
     assert _metric(comparison).verdict is Verdict.IMPROVED
 
 
-def test_同じ質問に答えた回が片側で重ならなければ時間を判定しない() -> None:
+def test_1回しか答えていない質問が多くても主指標を改善と言わない() -> None:
     comparison = compare_runs(
-        before=_before({"a": 5.0, "b": None}, {"a": None, "b": 5.0}, {"a": None, "b": None}),
+        before=_before({"a": 5.0, "b": 5.0}, {"a": 5.0, "b": None}, {"a": 5.0, "b": None}),
         after=_after(*[{"a": 1.0, "b": 1.0}] * 3),
     )
 
     assert _metric(comparison).verdict is Verdict.UNDECIDABLE
+    assert _metric(comparison, "1 質問あたりの費用").verdict is Verdict.UNDECIDABLE
 
 
 @pytest.mark.parametrize(("before_count", "after_count"), [(2, 3), (3, 2)])
@@ -192,11 +192,21 @@ def test_未コミットの変更がある実行を同じ側に並べると断�
     assert compare_runs(before=changed[:1], after=after).before.run_count == 1
 
 
-def test_出典に出せる正解が前後で違えば断る() -> None:
-    after = _timed_run(1, {"a": 1.0}, citable_evidence=frozenset({block(1)}))
+def test_出典の再現率は前後の両方で出典に出せる正解だけで比べる() -> None:
+    cases = [answerable("a", {1}, {2})]
+    results = [result("a", answered(cited=[1]))]
+    before = run(cases, results, citable_evidence=frozenset({block(1)}))
+    after = run(
+        cases,
+        results,
+        citable_evidence=frozenset({block(1), block(2)}),
+        started_at=datetime(2026, 12, 23, tzinfo=UTC),
+    )
 
-    with pytest.raises(ComparisonError, match="出典に出せる"):
-        compare_runs(before=_before({"a": 1.0}), after=[after])
+    paired = _metric(compare_runs(before=[before], after=[after]), "出典の再現率").paired
+
+    assert paired is not None
+    assert (paired.before_mean, paired.after_mean) == (1.0, 1.0)
 
 
 def test_違う評価セットの実行を断る() -> None:

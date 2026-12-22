@@ -113,6 +113,12 @@ def _run(
 ) -> int:
     cases = load_cases(cases_path)
     index_path = Path(settings.index_db_path)
+    uncommitted_changes = bool(_git("status", "--porcelain"))
+    if uncommitted_changes:
+        print(
+            "注意: 未コミットの変更があります。この実行は、ほかの回と並べて compare に渡せません",
+            file=sys.stderr,
+        )
     index_conn = connect_index(index_path)
     try:
         embedding_model = llm_provider.create_embedder().model
@@ -122,7 +128,7 @@ def _run(
             RunManifest(
                 started_at=datetime.now().astimezone(),
                 git_commit=_git("rev-parse", "HEAD"),
-                uncommitted_changes=bool(_git("status", "--porcelain")),
+                uncommitted_changes=uncommitted_changes,
                 llm_provider=settings.llm_provider,
                 model_name=settings.answer_agent_model_name,
                 embedding_model=f"{embedding_model.name}({embedding_model.dimensions})",

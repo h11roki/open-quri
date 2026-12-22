@@ -91,8 +91,7 @@ def _comparison_row(metric: MetricComparison) -> str:
         _format_difference(paired.after_mean - paired.before_mean, metric.unit),
         interval,
     )
-    question_count = len(paired.case_ids)
-    return f"| {metric.label} | {' | '.join(cells)} | {question_count} | {metric.verdict.value} |"
+    return f"| {metric.label} | {' | '.join(cells)} | {paired.question_count} | {metric.verdict.value} |"
 
 
 def _format_difference(difference: float, unit: Unit) -> str:
