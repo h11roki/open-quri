@@ -68,6 +68,7 @@ def test_比較の表は差に符号を付け割合の差はポイントで出�
 
     table = format_comparison_table(compare_runs(before=[before], after=[after]))
 
+    assert "評価セット: 2 件、うち前後のすべての回で回答できた質問: 2 件" in table
     ratio_change = "-100.0 ポイント"
     assert (
         f"| 根拠の再現率 | 100.0% | 0.0% | {ratio_change} | {ratio_change} 〜 {ratio_change} | 2 "

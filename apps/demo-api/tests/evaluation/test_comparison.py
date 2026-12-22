@@ -76,6 +76,8 @@ def test_どれか1回でも値が無い質問は比べずに外し失敗の件�
     assert paired is not None
     assert paired.question_count == 1
     assert (paired.before_mean, paired.after_mean) == (5.0, 3.0)
+    assert comparison.question_count == 3
+    assert comparison.always_answered_question_count == 1
     assert comparison.before.failed_question_count == 3
     assert comparison.after.failed_question_count == 0
 
@@ -138,7 +140,7 @@ def test_回どうしの差は前後で比べた質問だけで測る() -> None:
     assert _metric(comparison).verdict is Verdict.IMPROVED
 
 
-def test_1回しか答えていない質問が多くても主指標を改善と言わない() -> None:
+def test_一部の回で失敗した質問を除いて1件しか残らなければ主指標を判定しない() -> None:
     comparison = compare_runs(
         before=_before({"a": 5.0, "b": 5.0}, {"a": 5.0, "b": None}, {"a": 5.0, "b": None}),
         after=_after(*[{"a": 1.0, "b": 1.0}] * 3),
@@ -193,13 +195,16 @@ def test_未コミットの変更がある実行を同じ側に並べると断�
 
 
 def test_出典の再現率は前後の両方で出典に出せる正解だけで比べる() -> None:
-    cases = [answerable("a", {1}, {2})]
-    results = [result("a", answered(cited=[1]))]
-    before = run(cases, results, citable_evidence=frozenset({block(1)}))
+    cases = [answerable("a", {1, 2}, {3})]
+    before = run(
+        cases,
+        [result("a", answered(cited=[1, 2]))],
+        citable_evidence=frozenset({block(1), block(2), block(3)}),
+    )
     after = run(
         cases,
-        results,
-        citable_evidence=frozenset({block(1), block(2)}),
+        [result("a", answered(cited=[1]))],
+        citable_evidence=frozenset({block(1)}),
         started_at=datetime(2026, 12, 23, tzinfo=UTC),
     )
 
@@ -207,6 +212,26 @@ def test_出典の再現率は前後の両方で出典に出せる正解だけ�
 
     assert paired is not None
     assert (paired.before_mean, paired.after_mean) == (1.0, 1.0)
+
+
+def test_後で出典に出せなくなった正解は前の再現率にも数えない() -> None:
+    cases = [answerable("a", {1, 2})]
+    before = run(
+        cases,
+        [result("a", answered(cited=[2]))],
+        citable_evidence=frozenset({block(1), block(2)}),
+    )
+    after = run(
+        cases,
+        [result("a", answered(cited=[]))],
+        citable_evidence=frozenset({block(1)}),
+        started_at=datetime(2026, 12, 23, tzinfo=UTC),
+    )
+
+    paired = _metric(compare_runs(before=[before], after=[after]), "出典の再現率").paired
+
+    assert paired is not None
+    assert (paired.before_mean, paired.after_mean) == (0.0, 0.0)
 
 
 def test_違う評価セットの実行を断る() -> None:

@@ -8,7 +8,7 @@ from enum import Enum
 from uuid import UUID
 
 from evaluation.metrics import Metric, RunScore, Unit, score_run
-from evaluation.run_store import Run, RunManifest
+from evaluation.run_store import Answered, Run, RunManifest
 
 _REQUIRED_RUN_COUNT = 3
 _RESAMPLE_COUNT = 10_000
@@ -77,6 +77,8 @@ class SideSummary:
 
 @dataclass(frozen=True)
 class RunsComparison:
+    question_count: int
+    always_answered_question_count: int
     before: SideSummary
     after: SideSummary
     metrics: tuple[MetricComparison, ...]
@@ -91,7 +93,13 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
     citable = frozenset.intersection(*(run.manifest.citable_evidence for run in (*before, *after)))
     before_scores = [_score_with_citable(run, citable) for run in before]
     after_scores = [_score_with_citable(run, citable) for run in after]
+    results_by_question = zip(*(run.results for run in (*before, *after)), strict=True)
     return RunsComparison(
+        question_count=len(before[0].cases),
+        always_answered_question_count=sum(
+            all(isinstance(result.chat, Answered) for result in results)
+            for results in results_by_question
+        ),
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
         metrics=tuple(

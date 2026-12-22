@@ -53,6 +53,8 @@ def format_comparison_table(comparison: RunsComparison) -> str:
     lines = [
         f"前: {before.run_count} 回、{_format_conditions(before.manifest)}",
         f"後: {after.run_count} 回、{_format_conditions(after.manifest)}",
+        f"評価セット: {comparison.question_count} 件、うち前後のすべての回で回答できた質問: "
+        f"{comparison.always_answered_question_count} 件",
         "",
         "| 指標 | 前 | 後 | 差 | 差の 95% 区間 | 質問の数 | 判定 |",
         "|---|---|---|---|---|---|---|",

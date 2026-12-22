@@ -137,7 +137,7 @@ def _citation_metrics(pairs: _Pairs, *, citable: frozenset[UUID]) -> Iterator[Me
         if cited:
             relevant = frozenset().union(*expectation.evidence)
             precision[case_id] = sum(block_id in relevant for block_id in cited) / len(cited)
-        citable_groups = [group for group in expectation.evidence if group & citable]
+        citable_groups = [group & citable for group in expectation.evidence if group & citable]
         if citable_groups:
             recall[case_id] = _recall(citable_groups, cited)
     yield Metric("出典の適合率", Unit.RATIO, precision)
