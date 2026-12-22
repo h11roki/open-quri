@@ -4,8 +4,24 @@ from pathlib import Path
 
 import pytest
 
-from evaluation.run_store import Failed, RunStoreError, append_result, create_run, load_run
-from tests.evaluation.conftest import answerable, answered, manifest, result, run, unanswerable
+from evaluation.run_store import (
+    Failed,
+    Grade,
+    RunStoreError,
+    append_result,
+    create_run,
+    load_run,
+    save_judgement,
+)
+from tests.evaluation.conftest import (
+    answerable,
+    answered,
+    judgement,
+    manifest,
+    result,
+    run,
+    unanswerable,
+)
 
 CASES = (answerable("a", {1, 2}, {3}), unanswerable("b"))
 RESULTS = (
@@ -26,6 +42,33 @@ def test_保存した実行を読むと同じ内容に戻る(tmp_path: Path) -> 
         append_result(run_dir, one)
 
     assert load_run(run_dir) == run(CASES, RESULTS)
+
+
+def test_採点は回答が出た質問だけを持ち採点し直すと置き換わる(tmp_path: Path) -> None:
+    run_dir = _save_run(tmp_path)
+    first = judgement({"a": (Grade.FAIL, None)})
+    second = judgement({"a": (Grade.PASS, Grade.UNSURE)})
+
+    save_judgement(run_dir, first)
+    assert load_run(run_dir).judgement == first
+    save_judgement(run_dir, second)
+    assert load_run(run_dir).judgement == second
+
+
+def test_回答が出た質問と採点がそろわない実行を断る(tmp_path: Path) -> None:
+    run_dir = _save_run(tmp_path)
+    save_judgement(run_dir, judgement({"b": (Grade.PASS, Grade.PASS)}))
+
+    with pytest.raises(RunStoreError, match="一致しません"):
+        load_run(run_dir)
+
+
+def _save_run(tmp_path: Path) -> Path:
+    run_dir = tmp_path / "run"
+    create_run(run_dir, manifest(), CASES)
+    for one in RESULTS:
+        append_result(run_dir, one)
+    return run_dir
 
 
 def test_既にあるディレクトリには書かない(tmp_path: Path) -> None:

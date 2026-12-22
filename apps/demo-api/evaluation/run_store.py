@@ -6,6 +6,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -19,6 +20,7 @@ RetrieverName = Literal["keyword", "vector"]
 _MANIFEST_FILE = "manifest.json"
 _CASES_FILE = "cases.jsonl"
 _RESULTS_FILE = "results.jsonl"
+_JUDGEMENT_FILE = "judgement.json"
 
 
 class RunStoreError(Exception):
@@ -86,6 +88,11 @@ class Answered(FrozenModel):
     text_after_last_search: bool
     basis: DeclaredBasis | None
 
+    @property
+    def searched_block_ids(self) -> tuple[UUID, ...]:
+        """全部の検索で返ったブロック。複数の検索で返ったものは重複する"""
+        return tuple(block_id for search in self.searches for block_id in search.block_ids)
+
 
 class Failed(FrozenModel):
     """利用者に回答を出せなかった質問"""
@@ -102,11 +109,59 @@ class CaseResult(FrozenModel):
     direct_searches: tuple[DirectSearch, ...]
 
 
+class Judge(FrozenModel):
+    """採点器。どれか 1 つでも違えば、採点の結果は比べられない"""
+
+    provider: str
+    model_name: str
+    instructions_sha256: str
+
+
+class Grade(StrEnum):
+    PASS = "合格"
+    FAIL = "不合格"
+    UNSURE = "要確認"
+
+
+class Judged(FrozenModel):
+    type: Literal["judged"] = "judged"
+    reason: str
+    grade: Grade
+
+
+class JudgementFailed(FrozenModel):
+    """採点の API が失敗したか、決めた形で返らなかった"""
+
+    type: Literal["failed"] = "failed"
+    reason: str
+
+
+CriterionJudgement = Annotated[Judged | JudgementFailed, Field(discriminator="type")]
+
+
+class CaseJudgement(FrozenModel):
+    case_id: str
+    correctness: CriterionJudgement
+    faithfulness: CriterionJudgement
+
+
+class RunJudgement(FrozenModel):
+    """1 回の実行の採点。cases は、回答が出た質問だけを評価セットの順に持つ"""
+
+    judge: Judge
+    input_tokens: int
+    output_tokens: int
+    cases: tuple[CaseJudgement, ...]
+
+
 @dataclass(frozen=True)
 class Run:
+    """judgement が None なら、まだ採点していない"""
+
     manifest: RunManifest
     cases: tuple[EvalCase, ...]
     results: tuple[CaseResult, ...]
+    judgement: RunJudgement | None = None
 
 
 def create_run(run_dir: Path, manifest: RunManifest, cases: tuple[EvalCase, ...]) -> None:
@@ -130,11 +185,17 @@ def append_result(run_dir: Path, result: CaseResult) -> None:
         file.write(f"{result.model_dump_json()}\n")
 
 
+def save_judgement(run_dir: Path, judgement: RunJudgement) -> None:
+    """採点を保存する。前の採点があれば置き換える"""
+    (run_dir / _JUDGEMENT_FILE).write_text(judgement.model_dump_json(indent=2), encoding="utf-8")
+
+
 def load_run(run_dir: Path) -> Run:
     """保存した実行を読む。
 
     Raises:
-        RunStoreError: ファイルが無い、形が違う、途中で止まった実行で全部の質問がそろっていない
+        RunStoreError: ファイルが無い、形が違う、途中で止まった実行で全部の質問がそろっていない、
+            採点が回答とそろっていない
         CasesError: 評価セットの写しを読めない
     """
     try:
@@ -146,6 +207,12 @@ def load_run(run_dir: Path) -> Run:
             for line in (run_dir / _RESULTS_FILE).read_text(encoding="utf-8").split("\n")
             if line
         )
+        judgement_file = run_dir / _JUDGEMENT_FILE
+        judgement = (
+            RunJudgement.model_validate_json(judgement_file.read_text(encoding="utf-8"))
+            if judgement_file.exists()
+            else None
+        )
     except (OSError, UnicodeDecodeError, ValidationError) as e:
         raise RunStoreError(f"実行の結果を読めません: {run_dir}: {e}") from e
     cases = load_cases(run_dir / _CASES_FILE)
@@ -153,4 +220,7 @@ def load_run(run_dir: Path) -> Run:
         raise RunStoreError(
             f"質問 {len(cases)} 件に対して結果が {len(results)} 件です（途中で止まった実行）: {run_dir}"
         )
-    return Run(manifest=manifest, cases=cases, results=results)
+    answered_ids = [result.case_id for result in results if isinstance(result.chat, Answered)]
+    if judgement and [case.case_id for case in judgement.cases] != answered_ids:
+        raise RunStoreError(f"採点した質問が、回答が出た質問と一致しません: {run_dir}")
+    return Run(manifest=manifest, cases=cases, results=results, judgement=judgement)

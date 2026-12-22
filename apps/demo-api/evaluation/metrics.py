@@ -93,7 +93,7 @@ def _retrieval_metrics(pairs: _Pairs) -> Iterator[Metric]:
     recall: dict[str, float] = {}
     for case_id, expectation, result in _answerable(pairs):
         if isinstance(result.chat, Answered):
-            recall[case_id] = _recall(expectation.evidence, _searched_blocks(result.chat))
+            recall[case_id] = _recall(expectation.evidence, result.chat.searched_block_ids)
     yield Metric("根拠の再現率", Unit.RATIO, recall)
 
     direct_recall: dict[RetrieverName, dict[str, float]] = {"keyword": {}, "vector": {}}
@@ -118,13 +118,9 @@ def _retrieval_metrics(pairs: _Pairs) -> Iterator[Metric]:
     duplicates = {
         result.case_id: 1 - len(set(blocks)) / len(blocks)
         for result in results
-        if isinstance(result.chat, Answered) and (blocks := _searched_blocks(result.chat))
+        if isinstance(result.chat, Answered) and (blocks := result.chat.searched_block_ids)
     }
     yield Metric("重複の割合", Unit.RATIO, duplicates)
-
-
-def _searched_blocks(chat: Answered) -> list[UUID]:
-    return [block_id for search in chat.searches for block_id in search.block_ids]
 
 
 def _citation_metrics(pairs: _Pairs, *, citable: frozenset[UUID]) -> Iterator[Metric]:
