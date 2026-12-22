@@ -7,13 +7,18 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import redirect_stdout
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import get_args
 
 from pydantic import ValidationError
+from pydantic_ai.models import Model
 
+from evaluation.agreement import AgreementError, load_labels, measure_agreement
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
 from evaluation.comparison import ComparisonError, compare_runs
+from evaluation.judge import JudgeError, identify_judge, judge_run, read_searched_blocks
 from evaluation.measurement import (
     RequestCounter,
     RequestCountingLlmProvider,
@@ -21,16 +26,24 @@ from evaluation.measurement import (
     measure_retrieval,
 )
 from evaluation.metrics import DIRECT_SEARCH_TOP_K, score_run
-from evaluation.report import format_comparison_table, format_run_table
+from evaluation.report import (
+    format_agreement_table,
+    format_comparison_table,
+    format_run_table,
+)
 from evaluation.run_store import (
     CaseResult,
+    Judge,
+    Run,
     RunManifest,
     RunStoreError,
     append_result,
     create_run,
+    load_measured_run,
     load_run,
+    save_judgement,
 )
-from src.config import AgentSettings
+from src.config import AgentSettings, LlmProviderName
 from src.infrastructure.index_db import (
     IndexEmbeddingModelMismatchError,
     IndexNotFoundError,
@@ -46,6 +59,7 @@ from src.infrastructure.retrieval.sqlite_retriever import (
 from src.main import create_app, validate_settings
 
 _RUNS_DIR = Path("data/eval/runs")
+_JUDGE_HELP = "採点に使うモデル（提供元:モデル。例: bedrock:us.amazon.nova-lite-v1:0）"
 
 
 def main(
@@ -53,11 +67,13 @@ def main(
     *,
     settings: AgentSettings | None = None,
     llm_provider: LlmProvider | None = None,
+    judge_llm_provider: LlmProvider | None = None,
 ) -> int:
     """
     Args:
         settings: テスト用の設定。None なら環境変数と .env から読む
         llm_provider: テスト用の LlmProvider。None なら設定から作る
+        judge_llm_provider: テスト用の、採点に使う LlmProvider。None なら --judge と設定から作る
     """
     parser = argparse.ArgumentParser(prog="python -m evaluation", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -67,6 +83,9 @@ def main(
         "--output-dir",
         type=Path,
         help=f"結果を置く新しいディレクトリ（既定: {_RUNS_DIR}/<日時>）",
+    )
+    run_parser.add_argument(
+        "--judge", type=_parse_judge, help=f"測ったあとに採点する。{_JUDGE_HELP}"
     )
     compare_parser = commands.add_parser("compare", help="保存した実行を前後で比べ、差の表を出す")
     for side, description in (("before", "変更前"), ("after", "変更後")):
@@ -78,28 +97,47 @@ def main(
             metavar="RUN_DIR",
             help=f"{description}の実行のディレクトリ（同じ設定で測ったもの）",
         )
+    judge_parser = commands.add_parser("judge", help="保存した回答を採点し、表を出す")
+    judge_parser.add_argument("run_dirs", type=Path, nargs="+", metavar="RUN_DIR")
+    judge_parser.add_argument("--judge", type=_parse_judge, required=True, help=_JUDGE_HELP)
+    agreement_parser = commands.add_parser("agreement", help="採点器と人の判定の一致を出す")
+    agreement_parser.add_argument(
+        "--run", type=Path, nargs="+", required=True, metavar="RUN_DIR", help="採点した実行"
+    )
+    agreement_parser.add_argument("--labels", type=Path, required=True, help="人の判定（JSONL）")
     args = parser.parse_args(argv)
-    if args.command == "compare":
-        return _compare(args.before, args.after)
 
     try:
-        settings = settings or AgentSettings()
-        validate_settings(settings)
-        llm_provider = llm_provider or create_llm_provider(settings)
-    except (RuntimeError, ValidationError) as e:
-        print(f"エラー: {e}", file=sys.stderr)
-        return 1
-
-    try:
-        return _run(
-            args.cases,
-            args.output_dir or _RUNS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}",
-            settings=settings,
-            llm_provider=llm_provider,
-        )
+        match args.command:
+            case "compare":
+                return _compare(args.before, args.after)
+            case "agreement":
+                return _agreement(args.run, args.labels)
+            case "judge":
+                settings = settings or _load_settings()
+                return _judge(
+                    args.run_dirs,
+                    _prepare_judge(args.judge, settings, judge_llm_provider),
+                    index_path=Path(settings.index_db_path),
+                )
+            case _:
+                settings = settings or _load_settings()
+                return _run(
+                    args.cases,
+                    args.output_dir or _RUNS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}",
+                    settings=settings,
+                    llm_provider=llm_provider or _create_chat_provider(settings),
+                    ready_judge=_prepare_judge(args.judge, settings, judge_llm_provider)
+                    if args.judge
+                    else None,
+                )
     except (
+        SettingsError,
         CasesError,
         RunStoreError,
+        ComparisonError,
+        JudgeError,
+        AgreementError,
         IndexNotFoundError,
         IndexSchemaMismatchError,
         IndexEmbeddingModelMismatchError,
@@ -108,8 +146,61 @@ def main(
         return 1
 
 
+class SettingsError(Exception):
+    """設定か認証情報が足りない"""
+
+
+@dataclass(frozen=True)
+class _ReadyJudge:
+    """採点器と、それを呼ぶモデル"""
+
+    identity: Judge
+    model: Model
+
+
+def _parse_judge(text: str) -> Judge:
+    provider, _, model_name = text.partition(":")
+    if provider not in get_args(LlmProviderName) or not model_name:
+        raise argparse.ArgumentTypeError(
+            f"提供元:モデル の形で書いてください（提供元は {'、'.join(get_args(LlmProviderName))}）: {text}"
+        )
+    return identify_judge(provider=provider, model_name=model_name)
+
+
+def _load_settings() -> AgentSettings:
+    try:
+        return AgentSettings()
+    except ValidationError as e:
+        raise SettingsError(str(e)) from e
+
+
+def _create_chat_provider(settings: AgentSettings) -> LlmProvider:
+    try:
+        validate_settings(settings)
+        return create_llm_provider(settings)
+    except RuntimeError as e:
+        raise SettingsError(str(e)) from e
+
+
+def _prepare_judge(
+    judge: Judge, settings: AgentSettings, llm_provider: LlmProvider | None
+) -> _ReadyJudge:
+    try:
+        llm_provider = llm_provider or create_llm_provider(
+            settings.model_copy(update={"llm_provider": judge.provider})
+        )
+    except RuntimeError as e:
+        raise SettingsError(str(e)) from e
+    return _ReadyJudge(identity=judge, model=llm_provider.create_chat_model(judge.model_name))
+
+
 def _run(
-    cases_path: Path, run_dir: Path, *, settings: AgentSettings, llm_provider: LlmProvider
+    cases_path: Path,
+    run_dir: Path,
+    *,
+    settings: AgentSettings,
+    llm_provider: LlmProvider,
+    ready_judge: _ReadyJudge | None,
 ) -> int:
     cases = load_cases(cases_path)
     index_path = Path(settings.index_db_path)
@@ -149,26 +240,80 @@ def _run(
         )
     finally:
         index_conn.close()
+    if ready_judge:
+        return _judge([run_dir], ready_judge, index_path=index_path)
+    return _report(run_dir, load_measured_run(run_dir))
 
-    run = load_run(run_dir)
+
+def _judge(run_dirs: list[Path], ready_judge: _ReadyJudge, *, index_path: Path) -> int:
+    """全部の実行を採点できると確かめてから、採点して表を出す"""
+    runs = {run_dir: load_measured_run(run_dir) for run_dir in run_dirs}
+    index_conn = connect_index(index_path)
+    try:
+        index_sha256 = _sha256(index_path)
+        for run_dir, run in runs.items():
+            if run.manifest.index_sha256 != index_sha256:
+                raise JudgeError(f"測ったときと違う索引なので採点できません: {run_dir}")
+        block_texts = {
+            run_dir: read_searched_blocks(run, index_conn) for run_dir, run in runs.items()
+        }
+    finally:
+        index_conn.close()
+
+    judged_dirs: set[Path] = set()
+
+    async def judge_all() -> None:
+        for run_dir, run in runs.items():
+            print(f"採点しています: {run_dir}", file=sys.stderr)
+            try:
+                judgement = await judge_run(
+                    run,
+                    judge=ready_judge.identity,
+                    model=ready_judge.model,
+                    block_texts=block_texts[run_dir],
+                )
+            except JudgeError as e:
+                print(f"エラー: {run_dir}: {e}", file=sys.stderr)
+                print("続けても失敗するとみなし、残りの採点をやめます", file=sys.stderr)
+                return
+            save_judgement(run_dir, judgement)
+            judged_dirs.add(run_dir)
+
+    asyncio.run(judge_all())
+    exit_code = max(
+        _report(run_dir, load_run(run_dir) if run_dir in judged_dirs else run)
+        for run_dir, run in runs.items()
+    )
+    return exit_code if len(judged_dirs) == len(runs) else 1
+
+
+def _report(run_dir: Path, run: Run) -> int:
     score = score_run(run)
     print(format_run_table(run, score))
     print(f"\n保存先: {run_dir}")
-    return 1 if score.failed_question_count or score.failed_search_count else 0
+    return int(
+        any((score.failed_question_count, score.failed_search_count, score.failed_judgement_count))
+    )
 
 
 def _compare(before_dirs: list[Path], after_dirs: list[Path]) -> int:
-    try:
-        comparison = compare_runs(
-            before=[load_run(run_dir) for run_dir in before_dirs],
-            after=[load_run(run_dir) for run_dir in after_dirs],
-        )
-    except (CasesError, RunStoreError, ComparisonError) as e:
-        print(f"エラー: {e}", file=sys.stderr)
-        return 1
+    comparison = compare_runs(
+        before=[load_run(run_dir) for run_dir in before_dirs],
+        after=[load_run(run_dir) for run_dir in after_dirs],
+    )
     print(format_comparison_table(comparison))
-    sides = (comparison.before, comparison.after)
-    return 1 if any(side.failed_question_count or side.failed_search_count for side in sides) else 0
+    return int(
+        any(
+            side.failed_question_count or side.failed_search_count or side.failed_judgement_count
+            for side in (comparison.before, comparison.after)
+        )
+    )
+
+
+def _agreement(run_dirs: list[Path], labels_path: Path) -> int:
+    runs = [load_run(run_dir) for run_dir in run_dirs]
+    print(format_agreement_table(measure_agreement(runs, load_labels(labels_path))))
+    return 0
 
 
 async def _measure_cases(

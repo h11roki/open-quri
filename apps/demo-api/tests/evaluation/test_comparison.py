@@ -8,13 +8,24 @@ from evaluation.comparison import (
     ComparisonError,
     Interval,
     MetricComparison,
+    Quality,
+    QualityVerdict,
     RunsComparison,
     Verdict,
     compare_runs,
     paired_bootstrap,
 )
-from evaluation.run_store import Failed, Run
-from tests.evaluation.conftest import answerable, answered, block, result, run, unanswerable
+from evaluation.run_store import Failed, Grade, Judge, Run
+from tests.evaluation.conftest import (
+    JUDGE,
+    answerable,
+    answered,
+    block,
+    judgement,
+    result,
+    run,
+    unanswerable,
+)
 
 FIRST_ANSWER_TEXT = "回答の最初の文字まで"
 FAILED = Failed(reason="", request_count=1, failed_search_count=0)
@@ -204,7 +215,7 @@ def test_主指標でない指標は判定の対象にしない() -> None:
     comparison = compare_runs(before=_before({"a": 5.0}), after=_after({"a": 1.0}))
 
     judged = {
-        metric.label for metric in comparison.metrics if metric.verdict is not Verdict.NOT_JUDGED
+        metric.label for metric in comparison.metrics if metric.verdict is not Verdict.NOT_PRIMARY
     }
     assert judged == {FIRST_ANSWER_TEXT, "1 質問あたりの費用"}
 
@@ -282,3 +293,89 @@ def test_同じ側に条件の違う実行が混ざっていれば断る(changed
 def test_同じ実行を2回渡すと断る() -> None:
     with pytest.raises(ComparisonError, match="同じ実行"):
         compare_runs(before=[_timed_run(0, {"a": 1.0})], after=[_timed_run(0, {"a": 1.0})])
+
+
+def _judged_run(
+    position: int, *, wrong_count: int, question_count: int = 60, judge: Judge = JUDGE
+) -> Run:
+    """最初の wrong_count 件だけ正答が不合格の実行"""
+    grades = {
+        f"q{index}": (Grade.FAIL if index < wrong_count else Grade.PASS, Grade.PASS)
+        for index in range(question_count)
+    }
+    return run(
+        [unanswerable(case_id) for case_id in grades],
+        [result(case_id, answered()) for case_id in grades],
+        judgement=judgement(grades, judge=judge),
+        started_at=datetime(2026, 12, 22, tzinfo=UTC) + timedelta(hours=position),
+    )
+
+
+def _compare_wrong_counts(before: int, after: int, *, question_count: int = 60) -> RunsComparison:
+    def runs(first: int, wrong_count: int) -> list[Run]:
+        return [
+            _judged_run(position, wrong_count=wrong_count, question_count=question_count)
+            for position in range(first, first + 3)
+        ]
+
+    return compare_runs(before=runs(0, before), after=runs(3, after))
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "verdict", "quality"),
+    [
+        pytest.param(30, 10, Verdict.IMPROVED, QualityVerdict.KEPT, id="上がった"),
+        pytest.param(10, 30, Verdict.WORSENED, QualityVerdict.NOT_SHOWN, id="下がった"),
+        pytest.param(10, 10, Verdict.NO_EVIDENCE, QualityVerdict.KEPT, id="変わらない"),
+        pytest.param(10, 11, Verdict.NO_EVIDENCE, QualityVerdict.KEPT, id="わずかに下がった"),
+        pytest.param(10, 14, Verdict.WORSENED, QualityVerdict.NOT_SHOWN, id="7ポイント下がった"),
+    ],
+)
+def test_正答率は大きいほど良いとして判定し品質を保ったかを別に出す(
+    before: int, after: int, verdict: Verdict, quality: QualityVerdict
+) -> None:
+    comparison = _compare_wrong_counts(before, after)
+
+    assert _metric(comparison, "正答率").verdict is verdict
+    assert _metric(comparison, "根拠への忠実さ").verdict is Verdict.NOT_PRIMARY
+    assert comparison.quality == Quality(JUDGE, quality)
+
+
+def test_確かな悪化でも下限が10ポイント以内なら品質を保ったと出す() -> None:
+    comparison = _compare_wrong_counts(10, 22, question_count=400)
+
+    assert _metric(comparison, "正答率").verdict is Verdict.WORSENED
+    assert comparison.quality == Quality(JUDGE, QualityVerdict.KEPT)
+
+
+def test_質問が足りなければ品質を保ったかも判定しない() -> None:
+    comparison = _compare_wrong_counts(1, 1, question_count=29)
+
+    assert _metric(comparison, "正答率").verdict is Verdict.UNDECIDABLE
+    assert comparison.quality == Quality(JUDGE, QualityVerdict.UNDECIDABLE)
+
+
+def test_採点していない実行どうしの比較には品質の判定が無い() -> None:
+    comparison = compare_runs(before=_before({"a": 1.0}), after=_after({"a": 1.0}))
+
+    assert comparison.quality is None
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        pytest.param(
+            _judged_run(
+                1,
+                wrong_count=0,
+                question_count=1,
+                judge=JUDGE.model_copy(update={"prompt_sha256": "other"}),
+            ),
+            id="採点器が違う",
+        ),
+        pytest.param(_timed_run(1, {"q0": 1.0}), id="採点していない"),
+    ],
+)
+def test_採点器がそろわない実行を断る(after: Run) -> None:
+    with pytest.raises(ComparisonError, match="採点"):
+        compare_runs(before=[_judged_run(0, wrong_count=0, question_count=1)], after=[after])

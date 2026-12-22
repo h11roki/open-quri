@@ -3,26 +3,39 @@
 import json
 import re
 import sqlite3
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import ModelMessage, ToolReturnPart
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from evaluation.cases import Answerable, EvalCase, Unanswerable
 from evaluation.run_store import (
     Answered,
+    CaseJudgement,
     CaseResult,
     ChatSearch,
     CompletedDirectSearch,
     DeclaredBasis,
     Failed,
+    Grade,
+    Judge,
+    Judged,
+    JudgementFailed,
     Run,
+    RunJudgement,
     RunManifest,
 )
 from src.config import AgentSettings
@@ -30,6 +43,7 @@ from src.infrastructure.embeddings import Embedder
 from tests.conftest import FakeEmbedder
 
 MODEL_NAME = "us.amazon.nova-lite-v1:0"
+JUDGE_MODEL_NAME = "us.amazon.nova-micro-v1:0"
 SEARCH_QUERY = "パーセプトロン"
 
 
@@ -65,6 +79,23 @@ def make_searching_model(
             yield answer
 
     return FunctionModel(stream_function=stream_fn, model_name=MODEL_NAME)
+
+
+def judging_model(grade_of: Callable[[str], Grade]) -> FunctionModel:
+    """渡された材料から grade_of が決めた合否を、決めた形で返す採点モデル"""
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompt = next(
+            str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
+        )
+        answer = {"reason": "理由", "grade": grade_of(prompt)}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, answer)])
+
+    return FunctionModel(respond, model_name=JUDGE_MODEL_NAME)
+
+
+def raise_http_error(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    raise ModelHTTPError(status_code=429, model_name="judge")
 
 
 class FakeLlmProvider:
@@ -209,5 +240,42 @@ def manifest(**overrides: object) -> RunManifest:
     return RunManifest(**(fields | overrides))
 
 
-def run(cases: Sequence[EvalCase], results: Sequence[CaseResult], **overrides: object) -> Run:
-    return Run(manifest=manifest(**overrides), cases=tuple(cases), results=tuple(results))
+JUDGE = Judge(provider="bedrock", model_name=JUDGE_MODEL_NAME, prompt_sha256="0123456789abcdef")
+
+
+def judgement(
+    grades: dict[str, tuple[Grade | None, Grade | None]], *, judge: Judge = JUDGE
+) -> RunJudgement:
+    """質問ごとの (正答, 忠実さ) の採点。None は採点できなかったもの"""
+    return RunJudgement(
+        judge=judge,
+        input_tokens=1_000_000,
+        output_tokens=0,
+        cases=tuple(
+            CaseJudgement(
+                case_id=case_id,
+                correctness=_criterion_judgement(correctness),
+                faithfulness=_criterion_judgement(faithfulness),
+            )
+            for case_id, (correctness, faithfulness) in grades.items()
+        ),
+    )
+
+
+def _criterion_judgement(grade: Grade | None) -> Judged | JudgementFailed:
+    return Judged(reason="理由", grade=grade) if grade else JudgementFailed(reason="失敗")
+
+
+def run(
+    cases: Sequence[EvalCase],
+    results: Sequence[CaseResult],
+    *,
+    judgement: RunJudgement | None = None,
+    **overrides: object,
+) -> Run:
+    return Run(
+        manifest=manifest(**overrides),
+        cases=tuple(cases),
+        results=tuple(results),
+        judgement=judgement,
+    )

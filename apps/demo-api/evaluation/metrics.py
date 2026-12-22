@@ -1,6 +1,6 @@
 """保存した実行から、質問ごとの指標を計算する。定義は docs/adr/0002-rag-evaluation.md"""
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from uuid import UUID
@@ -10,13 +10,19 @@ from evaluation.prices import MODEL_PRICES
 from evaluation.run_store import (
     Answered,
     CaseResult,
+    CriterionJudgement,
     Failed,
     FailedDirectSearch,
+    Grade,
+    Judged,
+    JudgementFailed,
     RetrieverName,
     Run,
+    RunJudgement,
 )
 
 DIRECT_SEARCH_TOP_K = 5
+CORRECTNESS_LABEL = "正答率"
 
 
 class Unit(Enum):
@@ -26,17 +32,22 @@ class Unit(Enum):
     USD = "米ドル"
 
 
+class Goal(Enum):
+    INCREASE = "大きいほど良い"
+    DECREASE = "小さいほど良い"
+
+
 @dataclass(frozen=True)
 class Metric:
     """1 つの指標の、質問 ID ごとの値。指標が当てはまらない質問は values に入れない。
 
-    is_primary は、改善したと主張する指標（ADR 0002 の主指標）だけに付ける。
+    goal は、改善したと主張する指標（ADR 0002 の主指標）だけに付ける。
     """
 
     label: str
     unit: Unit
     values: dict[str, float]
-    is_primary: bool = False
+    goal: Goal | None = None
 
 
 @dataclass(frozen=True)
@@ -45,14 +56,22 @@ class RunScore:
     failed_question_count: int
     failed_search_count: int
     no_text_after_last_search_count: int
+    unsure_judgement_count: int
+    failed_judgement_count: int
 
 
 def score_run(run: Run) -> RunScore:
     pairs = list(zip(run.cases, run.results, strict=True))
     chats = [result.chat for result in run.results]
+    judgements = [
+        criterion
+        for case in (run.judgement.cases if run.judgement else ())
+        for criterion in (case.correctness, case.faithfulness)
+    ]
     return RunScore(
         metrics=(
             *_retrieval_metrics(pairs),
+            *(_quality_metrics(run.results, run.judgement) if run.judgement else ()),
             *_citation_metrics(pairs, citable=run.manifest.citable_evidence),
             *_time_metrics(run.results),
             *_cost_metrics(run.results, model_name=run.manifest.model_name),
@@ -66,6 +85,13 @@ def score_run(run: Run) -> RunScore:
         ),
         no_text_after_last_search_count=sum(
             isinstance(chat, Answered) and not chat.text_after_last_search for chat in chats
+        ),
+        unsure_judgement_count=sum(
+            isinstance(judgement, Judged) and judgement.grade is Grade.UNSURE
+            for judgement in judgements
+        ),
+        failed_judgement_count=sum(
+            isinstance(judgement, JudgementFailed) for judgement in judgements
         ),
     )
 
@@ -93,7 +119,7 @@ def _retrieval_metrics(pairs: _Pairs) -> Iterator[Metric]:
     recall: dict[str, float] = {}
     for case_id, expectation, result in _answerable(pairs):
         if isinstance(result.chat, Answered):
-            recall[case_id] = _recall(expectation.evidence, _searched_blocks(result.chat))
+            recall[case_id] = _recall(expectation.evidence, result.chat.searched_block_ids)
     yield Metric("根拠の再現率", Unit.RATIO, recall)
 
     direct_recall: dict[RetrieverName, dict[str, float]] = {"keyword": {}, "vector": {}}
@@ -118,13 +144,32 @@ def _retrieval_metrics(pairs: _Pairs) -> Iterator[Metric]:
     duplicates = {
         result.case_id: 1 - len(set(blocks)) / len(blocks)
         for result in results
-        if isinstance(result.chat, Answered) and (blocks := _searched_blocks(result.chat))
+        if isinstance(result.chat, Answered) and (blocks := result.chat.searched_block_ids)
     }
     yield Metric("重複の割合", Unit.RATIO, duplicates)
 
 
-def _searched_blocks(chat: Answered) -> list[UUID]:
-    return [block_id for search in chat.searches for block_id in search.block_ids]
+def _quality_metrics(results: Sequence[CaseResult], judgement: RunJudgement) -> Iterator[Metric]:
+    failed_questions = {
+        result.case_id: 0.0 for result in results if isinstance(result.chat, Failed)
+    }
+    correctness = {case.case_id: case.correctness for case in judgement.cases}
+    faithfulness = {case.case_id: case.faithfulness for case in judgement.cases}
+    yield Metric(
+        CORRECTNESS_LABEL,
+        Unit.RATIO,
+        failed_questions | _pass_values(correctness),
+        Goal.INCREASE,
+    )
+    yield Metric("根拠への忠実さ", Unit.RATIO, _pass_values(faithfulness))
+
+
+def _pass_values(judgements: Mapping[str, CriterionJudgement]) -> dict[str, float]:
+    return {
+        case_id: float(judgement.grade is Grade.PASS)
+        for case_id, judgement in judgements.items()
+        if isinstance(judgement, Judged)
+    }
 
 
 def _citation_metrics(pairs: _Pairs, *, citable: frozenset[UUID]) -> Iterator[Metric]:
@@ -173,7 +218,7 @@ def _time_metrics(results: Sequence[CaseResult]) -> Iterator[Metric]:
         "回答の最初の文字まで",
         Unit.SECONDS,
         lambda chat: chat.first_answer_text_s,
-        is_primary=True,
+        goal=Goal.DECREASE,
     )
     yield _answered_metric(results, "完了まで", Unit.SECONDS, lambda chat: chat.completed_s)
 
@@ -186,7 +231,7 @@ def _cost_metrics(results: Sequence[CaseResult], *, model_name: str) -> Iterator
     yield _answered_metric(results, "出力トークン", Unit.COUNT, lambda chat: chat.output_tokens)
     price = MODEL_PRICES.get(model_name)
     if price is None:
-        yield Metric("1 質問あたりの費用", Unit.USD, {}, is_primary=True)
+        yield Metric("1 質問あたりの費用", Unit.USD, {}, Goal.DECREASE)
         return
     yield _answered_metric(
         results,
@@ -195,7 +240,7 @@ def _cost_metrics(results: Sequence[CaseResult], *, model_name: str) -> Iterator
         lambda chat: price.cost_usd(
             input_tokens=chat.input_tokens, output_tokens=chat.output_tokens
         ),
-        is_primary=True,
+        goal=Goal.DECREASE,
     )
 
 
@@ -205,7 +250,7 @@ def _answered_metric(
     unit: Unit,
     value_of: Callable[[Answered], float],
     *,
-    is_primary: bool = False,
+    goal: Goal | None = None,
 ) -> Metric:
     return Metric(
         label,
@@ -215,5 +260,5 @@ def _answered_metric(
             for result in results
             if isinstance(result.chat, Answered)
         },
-        is_primary,
+        goal,
     )
