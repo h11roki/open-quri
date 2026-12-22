@@ -258,12 +258,34 @@ LLM_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \
 | `gemini` | `ANSWER_AGENT_MODEL_NAME` の Gemini モデル | `gemini-embedding-001`（768 次元） |
 
 違う場合は、次のようなエラーで起動に失敗します。索引を作ったときと同じ `LLM_PROVIDER` で起動するか、
-いまの `LLM_PROVIDER` で `build_index.py` を実行して索引を作り直してください。
+いまの `LLM_PROVIDER` で `build_index.py` を実行して索引を作り直してください。教材ファイルがなければ、
+[既存の索引から埋め込みだけを作り直せます](#既存の索引から埋め込みだけを作り直す)。
 
 ```
 教材索引の埋め込みモデルが、検索に使う埋め込みモデルと一致しません。
   索引を作ったモデル: text-embedding-3-large（3072 次元）
   検索に使うモデル:   gemini-embedding-001（768 次元）
+```
+
+### 既存の索引から埋め込みだけを作り直す
+
+教材ファイルがなくても、手元の索引を別の `LLM_PROVIDER` の埋め込みで作り直せます。PDF から作られた索引にも使えます。
+
+```bash
+# LLM_PROVIDER と認証の設定は、サーバと同じく環境変数か .env から読む
+uv run python scripts/reembed_index.py --source data/index.sqlite --output data/index-new.sqlite
+```
+
+- 索引にあるチャンクの文をそのまま埋め直します。教材、ブロック、チャンクの ID と文は変わりません
+- 元の索引は読むだけです。`--output` のファイルが既にあれば、上書きせずに止まります
+- 途中の結果は `<出力>.partial` に 100 件ずつ保存します。止まったら、同じコマンドで続きから始まります。
+  最初から作り直すときは、このファイルを削除してください
+- チャンクの数だけ文を埋め込むので、提供元の料金と回数の上限を先に確かめてください
+
+新しい索引は `INDEX_DB_PATH` で指定します。`pnpm dev` は `.env` の `INDEX_DB_PATH` を読まないため、絶対パスを環境変数で渡します。
+
+```bash
+INDEX_DB_PATH=/absolute/path/to/index-new.sqlite pnpm dev
 ```
 
 ## Gemini（無料枠）で動かす
@@ -332,11 +354,13 @@ src/infrastructure/
   index_db.py                  # index.sqlite のスキーマ・接続
   trace_log.py                 # トレースのターミナル・JSONL への書き出し（QURI_TRACE=1）
   index_builder.py             # manifest + テキスト教材 → 索引生成
+  index_reembedder.py          # 既存の索引 → 埋め込みだけを作り直した索引
   chunking.py                  # チャンク分割（matsuolab/quri の pipeline のコピー、150/20 トークン）
   embeddings.py                # Embedder Protocol と OpenAI / Gemini 実装
   llm_provider.py              # LLM_PROVIDER ごとのチャットモデルと Embedder の組み立て
   retrieval/sqlite_retriever.py  # keyword / vector の Retriever 実装
 scripts/build_index.py         # 索引ビルド CLI
+scripts/reembed_index.py       # 埋め込みの作り直し CLI
 scripts/check_settings.py      # pnpm dev の事前チェック（サーバと同じ設定の読み込みで確かめる）
 ```
 
