@@ -1,5 +1,6 @@
 """測定のテスト: 本物のチャットエンジンと検索のツールを通す"""
 
+import json
 import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -7,9 +8,9 @@ from uuid import UUID
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from evaluation.cases import EvalCase, Lecture, Unanswerable
 from evaluation.measurement import (
@@ -95,6 +96,52 @@ async def test_検索の前に出た文は画面の最初の文字にだけ数�
     assert isinstance(measured, Answered)
     assert measured.answer == "教材を調べます。回答です。"
     assert measured.first_text_s < measured.first_answer_text_s
+
+
+def _make_model_silent_after_searches(*texts_with_search: str) -> FunctionModel:
+    """渡した文を 1 つ出すごとに検索し、最後の検索のあとは空白だけを出して終わるモデル"""
+
+    async def stream_fn(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        position = sum(isinstance(message, ModelResponse) for message in messages)
+        if position >= len(texts_with_search):
+            yield "\n"
+            return
+        yield texts_with_search[position]
+        yield {
+            0: DeltaToolCall(
+                name="vector_search",
+                json_args=json.dumps({"query": f"{SEARCH_QUERY} {position}"}),
+                tool_call_id=f"call_{position}",
+            )
+        }
+
+    return FunctionModel(stream_function=stream_fn, model_name=MODEL_NAME)
+
+
+async def test_最後の検索のあとに本文が無ければ直前に出た本文の最初の文字で測る(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    model = _make_model_silent_after_searches("教材を調べます。", "回答です。")
+
+    measured = await _measure(model, eval_settings, index_conn, tmp_path)
+
+    assert isinstance(measured, Answered)
+    assert measured.answer.strip() == "教材を調べます。回答です。"
+    assert len(measured.searches) == 2
+    assert measured.first_text_s < measured.first_answer_text_s < measured.completed_s
+
+
+async def test_本文が一度も出なければ失敗として記録する(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    measured = await _measure(
+        _make_model_silent_after_searches(""), eval_settings, index_conn, tmp_path
+    )
+
+    assert isinstance(measured, Failed)
+    assert measured.reason == "回答の本文が無い"
 
 
 async def test_モデルの失敗は理由と要求の回数を残して失敗として記録する(

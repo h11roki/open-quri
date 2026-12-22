@@ -112,6 +112,7 @@ async def measure_chat(
 ) -> Answered | Failed:
     """質問を 1 回送り、答え終えるまでを測る。
 
+    最後の検索のあとに本文が無ければ、その直前に出た本文を回答とみなす（ADR 0002）。
     モデルの失敗は利用者にも回答が出ないので、測定を続けて Failed として記録する。
     それ以外の例外は測定の環境の問題なので、そのまま伝える。
     """
@@ -126,6 +127,7 @@ async def measure_chat(
     texts: list[str] = []
     first_text_s: float | None = None
     first_answer_text_s: float | None = None
+    searched_since_text = False
     failed_search_count = 0
     started = time.perf_counter()
     try:
@@ -138,9 +140,11 @@ async def measure_chat(
                     texts.append(content)
                     if content.strip():
                         first_text_s = first_text_s or elapsed_s
-                        first_answer_text_s = first_answer_text_s or elapsed_s
+                        if first_answer_text_s is None or searched_since_text:
+                            first_answer_text_s = elapsed_s
+                        searched_since_text = False
                 case ToolOutputAvailableEvent(output=output):
-                    first_answer_text_s = None
+                    searched_since_text = True
                     if output.get("result") == _SEARCH_FAILED_OUTPUT:
                         failed_search_count += 1
                 case StreamCompleted(sequence_id=sequence_id):
@@ -156,7 +160,7 @@ async def measure_chat(
     request_count = counter.take()
     if first_text_s is None or first_answer_text_s is None:
         return Failed(
-            reason="最後の検索のあとに回答の本文が無い",
+            reason="回答の本文が無い",
             request_count=request_count,
             failed_search_count=failed_search_count,
         )
