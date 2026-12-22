@@ -1,11 +1,14 @@
 """LLM_PROVIDER ごとのチャットモデルと埋め込みの組み立てのテスト"""
 
+import pytest
+from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIResponsesModel
 
 from src.config import AgentSettings
-from src.infrastructure.embeddings import GeminiEmbedder, OpenAIEmbedder
+from src.infrastructure.embeddings import BedrockEmbedder, GeminiEmbedder, OpenAIEmbedder
 from src.infrastructure.llm_provider import create_llm_provider
+from src.infrastructure.nova_answer_filter import NovaAnswerFilter
 
 
 class TestCreateLlmProvider:
@@ -19,6 +22,7 @@ class TestCreateLlmProvider:
         assert isinstance(model, OpenAIResponsesModel)
         assert model.model_name == "gpt-5.4"
         assert isinstance(provider.create_embedder(), OpenAIEmbedder)
+        assert provider.create_chat_capabilities() == []
 
     def test_GeminiではGeminiのチャットモデルと埋め込みを使う(self) -> None:
         provider = create_llm_provider(
@@ -30,3 +34,20 @@ class TestCreateLlmProvider:
         assert isinstance(model, GoogleModel)
         assert model.model_name == "gemini-3.5-flash-lite"
         assert isinstance(provider.create_embedder(), GeminiEmbedder)
+        assert provider.create_chat_capabilities() == []
+
+    @pytest.mark.usefixtures("isolated_aws")
+    def test_BedrockではBedrockのチャットモデルと埋め込みとNovaの回答の整形を使う(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+        provider = create_llm_provider(AgentSettings(llm_provider="bedrock"))
+
+        model = provider.create_chat_model("us.amazon.nova-lite-v1:0")
+
+        assert isinstance(model, BedrockConverseModel)
+        assert model.model_name == "us.amazon.nova-lite-v1:0"
+        assert isinstance(provider.create_embedder(), BedrockEmbedder)
+        (capability,) = provider.create_chat_capabilities()
+        assert isinstance(capability, NovaAnswerFilter)

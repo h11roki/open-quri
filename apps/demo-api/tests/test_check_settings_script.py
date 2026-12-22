@@ -54,6 +54,20 @@ class TestCheckSettingsScript:
         assert exit_code == 0
         assert capsys.readouterr().out.strip() == "openai"
 
+    def test_Bedrockはモデル名があればAPIキーがなくても成功する(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _write_env(
+            tmp_path,
+            "LLM_PROVIDER=bedrock\nAWS_PROFILE=my-profile\nAWS_REGION=us-east-1\n"
+            "ANSWER_AGENT_MODEL_NAME=us.amazon.nova-lite-v1:0\n",
+        )
+
+        exit_code = main()
+
+        assert exit_code == 0
+        assert capsys.readouterr().out.strip() == "bedrock"
+
     def test_引用符で囲んだ値は引用符を除いて読む(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -92,4 +106,4 @@ class TestCheckSettingsScript:
         out = capsys.readouterr().out
         assert exit_code == 1
         assert "LLM_PROVIDER" in out
-        assert "'openai' or 'gemini'" in out
+        assert "'openai', 'gemini' or 'bedrock'" in out
