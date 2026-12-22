@@ -24,7 +24,7 @@ def test_平均と中央値と95パーセンタイルを単位つきで並べる
     table = format_run_table(target, score_run(target))
 
     assert "| 完了まで | 3.00 秒 | 2.00 秒 | 6.00 秒 | 3 |" in table
-    assert "| 1 質問あたりの費用 | $0.000084 | $0.000084 | $0.000084 | 3 |" in table
+    assert "| 1 質問あたりの費用 | $0.00008400 | $0.00008400 | $0.00008400 | 3 |" in table
     assert "| 根拠の再現率 | - | - | - | 0 |" in table
     assert "評価セット: 3 件（教材に答えが無い 3）" in table
 
@@ -70,13 +70,15 @@ def test_比較の表は差に符号を付け割合の差はポイントで出�
 
     ratio_change = "-100.0 ポイント"
     assert (
-        f"| 根拠の再現率 | 100.0% | 0.0% | {ratio_change} | {ratio_change} 〜 {ratio_change} | 2 |  |"
-        in table
+        f"| 根拠の再現率 | 100.0% | 0.0% | {ratio_change} | {ratio_change} 〜 {ratio_change} | 2 "
+        "| 対象外 |" in table
     )
-    assert "| 完了まで | 3.00 秒 | 2.50 秒 | -0.50 秒 | -0.50 秒 〜 -0.50 秒 | 2 |  |" in table
+    assert (
+        "| 完了まで | 3.00 秒 | 2.50 秒 | -0.50 秒 | -0.50 秒 〜 -0.50 秒 | 2 | 対象外 |" in table
+    )
     assert (
         "| 回答の最初の文字まで | 2.00 秒 | 2.00 秒 | +0.00 秒 | +0.00 秒 〜 +0.00 秒 | 2 "
         "| 判定できない |" in table
     )
-    assert "| 出典の適合率 | - | - | - | - | 0 |  |" in table
+    assert "| 出典の適合率 | - | - | - | - | 0 | 対象外 |" in table
     assert "| 最後の検索のあとに本文が無い質問 | 0 件 | 1 件 |" in table

@@ -74,10 +74,11 @@ def _format_conditions(manifest: RunManifest) -> str:
 
 
 def _comparison_row(metric: MetricComparison) -> str:
-    verdict = metric.verdict.value if metric.verdict else ""
     paired = metric.paired
     if paired is None:
-        return f"| {metric.label} | {' | '.join([_NOT_AVAILABLE] * 4)} | 0 | {verdict} |"
+        return (
+            f"| {metric.label} | {' | '.join([_NOT_AVAILABLE] * 4)} | 0 | {metric.verdict.value} |"
+        )
     interval = (
         f"{_format_difference(paired.interval.lower, metric.unit)} 〜 "
         f"{_format_difference(paired.interval.upper, metric.unit)}"
@@ -90,7 +91,8 @@ def _comparison_row(metric: MetricComparison) -> str:
         _format_difference(paired.after_mean - paired.before_mean, metric.unit),
         interval,
     )
-    return f"| {metric.label} | {' | '.join(cells)} | {paired.question_count} | {verdict} |"
+    question_count = len(paired.case_ids)
+    return f"| {metric.label} | {' | '.join(cells)} | {question_count} | {metric.verdict.value} |"
 
 
 def _format_difference(difference: float, unit: Unit) -> str:
@@ -120,4 +122,4 @@ def _format_value(value: float, unit: Unit) -> str:
         case Unit.SECONDS:
             return f"{value:.2f} 秒"
         case Unit.USD:
-            return f"${value:.6f}"
+            return f"${value:.8f}"

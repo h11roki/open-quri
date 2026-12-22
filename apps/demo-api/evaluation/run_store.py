@@ -146,7 +146,7 @@ def load_run(run_dir: Path) -> Run:
             for line in (run_dir / _RESULTS_FILE).read_text(encoding="utf-8").split("\n")
             if line
         )
-    except (OSError, ValidationError) as e:
+    except (OSError, UnicodeDecodeError, ValidationError) as e:
         raise RunStoreError(f"実行の結果を読めません: {run_dir}: {e}") from e
     cases = load_cases(run_dir / _CASES_FILE)
     if [case.id for case in cases] != [result.case_id for result in results]:

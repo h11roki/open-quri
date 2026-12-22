@@ -36,8 +36,10 @@ def test_同じ答えの実行どうしは検索と出典とトークンと費�
     output = capsys.readouterr().out
     assert exit_code == 0
     assert "| 検索の回数 | 1.0 | 1.0 | +0.0 | +0.0 〜 +0.0 | 2 |" in output
+    zero = "+0.0 ポイント"
+    assert f"| 出典の再現率 | 0.0% | 0.0% | {zero} | - | 1 |" in output
     assert "| 入力トークン | 150.0 | 150.0 | +0.0 | +0.0 〜 +0.0 | 2 |" in output
-    assert "| 1 質問あたりの費用 | $0.000012 | $0.000012 | +$0.000000 |" in output
+    assert "| 1 質問あたりの費用 | $0.00001212 | $0.00001212 | +$0.00000000 |" in output
     assert "| 失敗した質問 | 0 件 | 0 件 |" in output
 
 

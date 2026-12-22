@@ -47,3 +47,12 @@ def test_途中で止まった実行を断る(tmp_path: Path) -> None:
 def test_実行ではないディレクトリを断る(tmp_path: Path) -> None:
     with pytest.raises(RunStoreError, match="読めません"):
         load_run(tmp_path)
+
+
+def test_文字コードの違う結果を断る(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    create_run(run_dir, manifest(), CASES)
+    (run_dir / "results.jsonl").write_bytes("回答".encode("shift_jis"))
+
+    with pytest.raises(RunStoreError, match="読めません"):
+        load_run(run_dir)

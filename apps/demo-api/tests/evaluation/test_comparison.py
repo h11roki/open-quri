@@ -14,7 +14,7 @@ from evaluation.comparison import (
     paired_bootstrap,
 )
 from evaluation.run_store import Failed, Run
-from tests.evaluation.conftest import answered, result, run, unanswerable
+from tests.evaluation.conftest import answered, block, result, run, unanswerable
 
 FIRST_ANSWER_TEXT = "回答の最初の文字まで"
 FAILED = Failed(reason="", request_count=1, failed_search_count=0)
@@ -57,7 +57,7 @@ def test_質問ごとに実行の平均を取ってから同じ質問どうし�
 
     paired = _metric(comparison).paired
     assert paired is not None
-    assert paired.question_count == 2
+    assert paired.case_ids == {"a", "b"}
     assert paired.before_mean == 7.5
     assert paired.after_mean == 5.5
     assert paired.interval == Interval(lower=-2.0, upper=-2.0)
@@ -74,11 +74,19 @@ def test_片方の実行で失敗した質問は値のある実行だけで平�
 
     paired = _metric(comparison).paired
     assert paired is not None
-    assert paired.question_count == 2
+    assert paired.case_ids == {"a", "c"}
     assert paired.before_mean == 3.0
     assert paired.after_mean == 2.5
     assert comparison.before.failed_question_count == 3
     assert comparison.after.failed_question_count == 0
+
+
+def _before(*times_by_run: dict[str, float | None]) -> list[Run]:
+    return [_timed_run(position * 2, times) for position, times in enumerate(times_by_run)]
+
+
+def _after(*times_by_run: dict[str, float | None]) -> list[Run]:
+    return [_timed_run(position * 2 + 1, times) for position, times in enumerate(times_by_run)]
 
 
 @pytest.mark.parametrize(
@@ -92,11 +100,10 @@ def test_片方の実行で失敗した質問は値のある実行だけで平�
     ],
 )
 def test_主指標は区間が0をまたがなければ改善か悪化と判定する(
-    after_times: dict[str, float], verdict: Verdict
+    after_times: dict[str, float | None], verdict: Verdict
 ) -> None:
     comparison = compare_runs(
-        before=[_timed_run(i, {"a": 5.0, "b": 5.0}) for i in (0, 2)],
-        after=[_timed_run(i, after_times) for i in (1, 3)],
+        before=_before(*[{"a": 5.0, "b": 5.0}] * 3), after=_after(*[after_times] * 3)
     )
 
     assert _metric(comparison).verdict is verdict
@@ -105,16 +112,16 @@ def test_主指標は区間が0をまたがなければ改善か悪化と判定�
 @pytest.mark.parametrize(
     ("before_times", "after_times"),
     [
-        pytest.param((4.0, 6.0), (4.0, 4.0), id="前の回がぶれた"),
-        pytest.param((5.0, 5.0), (3.0, 5.0), id="後の回がぶれた"),
+        pytest.param((4.0, 6.0, 5.0), (4.0, 4.0, 4.0), id="前の回がぶれた"),
+        pytest.param((5.0, 5.0, 5.0), (3.0, 5.0, 4.0), id="後の回がぶれた"),
     ],
 )
 def test_時間の差が同じ設定の回どうしの差を超えなければ改善と言わない(
-    before_times: tuple[float, float], after_times: tuple[float, float]
+    before_times: tuple[float, ...], after_times: tuple[float, ...]
 ) -> None:
     comparison = compare_runs(
-        before=[_timed_run(i * 2, {"a": t, "b": t}) for i, t in enumerate(before_times)],
-        after=[_timed_run(i * 2 + 1, {"a": t, "b": t}) for i, t in enumerate(after_times)],
+        before=_before(*({"a": time, "b": time} for time in before_times)),
+        after=_after(*({"a": time, "b": time} for time in after_times)),
     )
 
     metric = _metric(comparison)
@@ -123,40 +130,73 @@ def test_時間の差が同じ設定の回どうしの差を超えなければ�
     assert metric.verdict is Verdict.NO_EVIDENCE
 
 
-def test_時間は片側でも1回しか測っていなければ判定しない() -> None:
+def test_回どうしの差は前後で比べた質問だけで測る() -> None:
     comparison = compare_runs(
-        before=[_timed_run(0, {"a": 5.0, "b": 5.0}), _timed_run(2, {"a": 5.0, "b": 5.0})],
-        after=[_timed_run(1, {"a": 1.0, "b": 1.0})],
+        before=_before(*({"a": 5.0, "b": 5.0, "c": time} for time in (5.0, 20.0, 5.0))),
+        after=_after(*[{"a": 3.0, "b": 3.0, "c": None}] * 3),
+    )
+
+    assert _metric(comparison).verdict is Verdict.IMPROVED
+
+
+def test_同じ質問に答えた回が片側で重ならなければ時間を判定しない() -> None:
+    comparison = compare_runs(
+        before=_before({"a": 5.0, "b": None}, {"a": None, "b": 5.0}, {"a": None, "b": None}),
+        after=_after(*[{"a": 1.0, "b": 1.0}] * 3),
     )
 
     assert _metric(comparison).verdict is Verdict.UNDECIDABLE
 
 
-def test_比べられる質問が1件以下なら区間を出さず判定しない() -> None:
-    one = compare_runs(
-        before=[_timed_run(i, {"a": 5.0}) for i in (0, 2)],
-        after=[_timed_run(i, {"a": 1.0}) for i in (1, 3)],
-    )
-    none = compare_runs(
-        before=[_timed_run(i, {"a": None}) for i in (0, 2)],
-        after=[_timed_run(i, {"a": 1.0}) for i in (1, 3)],
-    )
-
-    metric = _metric(one)
-    assert metric.paired is not None
-    assert metric.paired.interval is None
-    assert metric.verdict is Verdict.UNDECIDABLE
-    assert _metric(none).paired is None
-    assert _metric(none).verdict is Verdict.UNDECIDABLE
-
-
-def test_主指標でない指標には判定を付けない() -> None:
+@pytest.mark.parametrize(("before_count", "after_count"), [(2, 3), (3, 2)])
+def test_前後のどちらかが3回に満たなければ主指標を判定しない(
+    before_count: int, after_count: int
+) -> None:
     comparison = compare_runs(
-        before=[_timed_run(0, {"a": 5.0, "b": 5.0})], after=[_timed_run(1, {"a": 1.0, "b": 1.0})]
+        before=_before(*[{"a": 5.0, "b": 5.0}] * before_count),
+        after=_after(*[{"a": 1.0, "b": 1.0}] * after_count),
     )
 
-    judged = {metric.label for metric in comparison.metrics if metric.verdict is not None}
+    assert _metric(comparison).verdict is Verdict.UNDECIDABLE
+    assert _metric(comparison, "1 質問あたりの費用").verdict is Verdict.UNDECIDABLE
+
+
+def test_比べられる質問が1件以下なら区間を出さず判定しない() -> None:
+    one = _metric(compare_runs(before=_before(*[{"a": 5.0}] * 3), after=_after(*[{"a": 1.0}] * 3)))
+    none = _metric(
+        compare_runs(before=_before(*[{"a": None}] * 3), after=_after(*[{"a": 1.0}] * 3))
+    )
+
+    assert one.paired is not None
+    assert one.paired.interval is None
+    assert one.verdict is Verdict.UNDECIDABLE
+    assert none.paired is None
+    assert none.verdict is Verdict.UNDECIDABLE
+
+
+def test_主指標でない指標は判定の対象にしない() -> None:
+    comparison = compare_runs(before=_before({"a": 5.0}), after=_after({"a": 1.0}))
+
+    judged = {
+        metric.label for metric in comparison.metrics if metric.verdict is not Verdict.NOT_JUDGED
+    }
     assert judged == {FIRST_ANSWER_TEXT, "1 質問あたりの費用"}
+
+
+def test_未コミットの変更がある実行を同じ側に並べると断る() -> None:
+    changed = [_timed_run(i, {"a": 1.0}, uncommitted_changes=True) for i in (0, 2)]
+    after = _after({"a": 1.0})
+
+    with pytest.raises(ComparisonError, match="未コミット"):
+        compare_runs(before=changed, after=after)
+    assert compare_runs(before=changed[:1], after=after).before.run_count == 1
+
+
+def test_出典に出せる正解が前後で違えば断る() -> None:
+    after = _timed_run(1, {"a": 1.0}, citable_evidence=frozenset({block(1)}))
+
+    with pytest.raises(ComparisonError, match="出典に出せる"):
+        compare_runs(before=_before({"a": 1.0}), after=[after])
 
 
 def test_違う評価セットの実行を断る() -> None:

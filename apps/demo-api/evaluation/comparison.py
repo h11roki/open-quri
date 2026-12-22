@@ -10,6 +10,7 @@ from itertools import combinations
 from evaluation.metrics import Metric, RunScore, Unit, score_run
 from evaluation.run_store import Run, RunManifest
 
+_REQUIRED_RUN_COUNT = 3
 _RESAMPLE_COUNT = 10_000
 _RANDOM_SEED = 0
 
@@ -23,6 +24,7 @@ class Verdict(Enum):
     WORSENED = "悪化"
     NO_EVIDENCE = "差があるとは言えない"
     UNDECIDABLE = "判定できない"
+    NOT_JUDGED = "対象外"
 
 
 @dataclass(frozen=True)
@@ -35,7 +37,7 @@ class Interval:
 class PairedMeans:
     """前後の両方に値がある質問だけの平均。interval は差（後 − 前）の平均の 95% 区間"""
 
-    question_count: int
+    case_ids: frozenset[str]
     before_mean: float
     after_mean: float
     interval: Interval | None
@@ -43,12 +45,12 @@ class PairedMeans:
 
 @dataclass(frozen=True)
 class MetricComparison:
-    """paired が None なら比べられる質問が無い。verdict が None なら改善を主張しない指標"""
+    """paired が None なら比べられる質問が無い。主指標でなければ verdict は NOT_JUDGED"""
 
     label: str
     unit: Unit
     paired: PairedMeans | None
-    verdict: Verdict | None
+    verdict: Verdict
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,8 @@ class RunsComparison:
 def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparison:
     """
     Raises:
-        ComparisonError: 評価セットが違う、同じ側に条件の違う実行がある、同じ実行が 2 回ある
+        ComparisonError: 評価セットか出典に出せる正解が違う、同じ側の実行が同じ条件だと言えない、
+            同じ実行が 2 回ある
     """
     _ensure_comparable(before, after)
     before_scores = [score_run(run) for run in before]
@@ -108,9 +111,15 @@ def _ensure_comparable(before: Sequence[Run], after: Sequence[Run]) -> None:
         raise ComparisonError("評価セットが違う実行は比べられません")
     if len({run.manifest.started_at for run in runs}) < len(runs):
         raise ComparisonError("同じ実行が 2 回渡されています")
+    if len({run.manifest.citable_evidence for run in runs}) > 1:
+        raise ComparisonError("出典に出せる正解が違うので、出典の再現率を比べられません")
     for side, side_runs in (("前", before), ("後", after)):
         if len({_conditions(run.manifest) for run in side_runs}) > 1:
             raise ComparisonError(f"{side}の実行に、条件の違うものが混ざっています")
+        if len(side_runs) > 1 and side_runs[0].manifest.uncommitted_changes:
+            raise ComparisonError(
+                f"{side}の実行に未コミットの変更があり、同じ条件で測ったと確かめられません"
+            )
 
 
 def _conditions(manifest: RunManifest) -> str:
@@ -138,7 +147,7 @@ def _compare_metric(before: Sequence[Metric], after: Sequence[Metric]) -> Metric
         label=metric.label,
         unit=metric.unit,
         paired=paired,
-        verdict=_judge(paired, before, after) if metric.is_primary else None,
+        verdict=_judge(paired, before, after) if metric.is_primary else Verdict.NOT_JUDGED,
     )
 
 
@@ -157,7 +166,7 @@ def _pair(before: dict[str, float], after: dict[str, float]) -> PairedMeans | No
     if not shared:
         return None
     return PairedMeans(
-        question_count=len(shared),
+        case_ids=frozenset(shared),
         before_mean=statistics.fmean(before[case_id] for case_id in shared),
         after_mean=statistics.fmean(after[case_id] for case_id in shared),
         interval=paired_bootstrap([after[case_id] - before[case_id] for case_id in shared])
@@ -170,13 +179,15 @@ def _judge(
     paired: PairedMeans | None, before: Sequence[Metric], after: Sequence[Metric]
 ) -> Verdict:
     """主指標はどれも小さいほど良い"""
+    if min(len(before), len(after)) < _REQUIRED_RUN_COUNT:
+        return Verdict.UNDECIDABLE
     if paired is None or paired.interval is None:
         return Verdict.UNDECIDABLE
     if before[0].unit is Unit.SECONDS:
-        if len(before) < 2 or len(after) < 2:
+        gaps = [_largest_gap_between_runs(side, paired.case_ids) for side in (before, after)]
+        if None in gaps:
             return Verdict.UNDECIDABLE
-        noise = max(_largest_gap_between_runs(before), _largest_gap_between_runs(after))
-        if abs(paired.after_mean - paired.before_mean) <= noise:
+        if abs(paired.after_mean - paired.before_mean) <= max(gaps):
             return Verdict.NO_EVIDENCE
     if paired.interval.upper < 0:
         return Verdict.IMPROVED
@@ -185,7 +196,16 @@ def _judge(
     return Verdict.NO_EVIDENCE
 
 
-def _largest_gap_between_runs(metrics: Sequence[Metric]) -> float:
-    """同じ設定の回どうしで、同じ質問の平均がどれだけ動いたかの最大"""
-    pairs = (_pair(first.values, second.values) for first, second in combinations(metrics, 2))
-    return max((abs(pair.after_mean - pair.before_mean) for pair in pairs if pair), default=0.0)
+def _largest_gap_between_runs(metrics: Sequence[Metric], case_ids: frozenset[str]) -> float | None:
+    """同じ設定の回どうしで、同じ質問の平均がどれだけ動いたかの最大。
+
+    どの 2 回にも共通して答えた質問が無ければ None。
+    """
+    gaps = []
+    for first, second in combinations(metrics, 2):
+        shared = case_ids & first.values.keys() & second.values.keys()
+        if shared:
+            gaps.append(
+                abs(statistics.fmean(second.values[i] - first.values[i] for i in sorted(shared)))
+            )
+    return max(gaps, default=None)
