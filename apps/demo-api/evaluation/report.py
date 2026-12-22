@@ -4,6 +4,7 @@ import math
 import statistics
 from collections import Counter
 
+from evaluation.agreement import Agreement, AgreementReport
 from evaluation.cases import CaseKind
 from evaluation.comparison import MetricComparison, RunsComparison
 from evaluation.metrics import Metric, RunScore, Unit
@@ -78,6 +79,36 @@ def format_comparison_table(comparison: RunsComparison) -> str:
         *(f"| {label} | {of_before} 件 | {of_after} 件 |" for label, of_before, of_after in counts),
     ]
     return "\n".join(lines)
+
+
+def format_agreement_table(report: AgreementReport) -> str:
+    lines = [
+        _format_judge(report.judge),
+        "",
+        "| 基準 | 回答のモデル | ラベルの数 | 人の不合格 | 不合格の再現率 | κ | 採点できなかった回答 | 改善の根拠に |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for one in (report.correctness, report.faithfulness):
+        usable = "使える" if one.overall.is_usable else "使えない"
+        lines.append(_agreement_row(one.criterion, "全体", one.overall, usable))
+        lines.extend(
+            _agreement_row(one.criterion, model_name, agreement, _NOT_AVAILABLE)
+            for model_name, agreement in one.by_model.items()
+        )
+    return "\n".join(lines)
+
+
+def _agreement_row(criterion: str, model_name: str, agreement: Agreement, usable: str) -> str:
+    fail_recall = (
+        _NOT_AVAILABLE
+        if agreement.fail_recall is None
+        else _format_value(agreement.fail_recall, Unit.RATIO)
+    )
+    kappa = _NOT_AVAILABLE if agreement.kappa is None else f"{agreement.kappa:.2f}"
+    return (
+        f"| {criterion} | {model_name} | {agreement.label_count} | {agreement.human_fail_count} "
+        f"| {fail_recall} | {kappa} | {agreement.unjudged_count} | {usable} |"
+    )
 
 
 def _quality_lines(comparison: RunsComparison) -> list[str]:

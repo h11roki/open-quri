@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -91,6 +92,10 @@ def judging_model(grade_of: Callable[[str], Grade]) -> FunctionModel:
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, answer)])
 
     return FunctionModel(respond, model_name=JUDGE_MODEL_NAME)
+
+
+def raise_http_error(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    raise ModelHTTPError(status_code=429, model_name="judge")
 
 
 class FakeLlmProvider:

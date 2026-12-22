@@ -5,7 +5,6 @@ from collections.abc import Callable
 from uuid import UUID
 
 import pytest
-from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -18,6 +17,7 @@ from tests.evaluation.conftest import (
     answered,
     block,
     judging_model,
+    raise_http_error,
     result,
     run,
     unanswerable,
@@ -86,15 +86,11 @@ async def test_採点の理由と合否を回答が出た質問だけ記録し�
     assert judged.output_tokens > 0
 
 
-def _raise_http_error(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
-    raise ModelHTTPError(status_code=429, model_name="judge")
-
-
 def _answer_in_text(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
     return ModelResponse(parts=[TextPart(content="合格です")])
 
 
-@pytest.mark.parametrize("respond", [_raise_http_error, _answer_in_text])
+@pytest.mark.parametrize("respond", [raise_http_error, _answer_in_text])
 async def test_採点に失敗しても止まらず採点できなかったと記録する(
     respond: Callable[[list[ModelMessage], AgentInfo], ModelResponse],
 ) -> None:
