@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
+from evaluation.comparison import ComparisonError, compare_runs
 from evaluation.measurement import (
     RequestCounter,
     RequestCountingLlmProvider,
@@ -20,7 +21,7 @@ from evaluation.measurement import (
     measure_retrieval,
 )
 from evaluation.metrics import DIRECT_SEARCH_TOP_K, score_run
-from evaluation.report import format_run_table
+from evaluation.report import format_comparison_table, format_run_table
 from evaluation.run_store import (
     CaseResult,
     RunManifest,
@@ -67,7 +68,19 @@ def main(
         type=Path,
         help=f"結果を置く新しいディレクトリ（既定: {_RUNS_DIR}/<日時>）",
     )
+    compare_parser = commands.add_parser("compare", help="保存した実行を前後で比べ、差の表を出す")
+    for side, description in (("before", "変更前"), ("after", "変更後")):
+        compare_parser.add_argument(
+            f"--{side}",
+            type=Path,
+            nargs="+",
+            required=True,
+            metavar="RUN_DIR",
+            help=f"{description}の実行のディレクトリ（同じ設定で測ったもの）",
+        )
     args = parser.parse_args(argv)
+    if args.command == "compare":
+        return _compare(args.before, args.after)
 
     try:
         settings = settings or AgentSettings()
@@ -100,6 +113,12 @@ def _run(
 ) -> int:
     cases = load_cases(cases_path)
     index_path = Path(settings.index_db_path)
+    uncommitted_changes = bool(_git("status", "--porcelain"))
+    if uncommitted_changes:
+        print(
+            "注意: 未コミットの変更があります。この実行は、ほかの回と並べて compare に渡せません",
+            file=sys.stderr,
+        )
     index_conn = connect_index(index_path)
     try:
         embedding_model = llm_provider.create_embedder().model
@@ -109,7 +128,7 @@ def _run(
             RunManifest(
                 started_at=datetime.now().astimezone(),
                 git_commit=_git("rev-parse", "HEAD"),
-                uncommitted_changes=bool(_git("status", "--porcelain")),
+                uncommitted_changes=uncommitted_changes,
                 llm_provider=settings.llm_provider,
                 model_name=settings.answer_agent_model_name,
                 embedding_model=f"{embedding_model.name}({embedding_model.dimensions})",
@@ -136,6 +155,20 @@ def _run(
     print(format_run_table(run, score))
     print(f"\n保存先: {run_dir}")
     return 1 if score.failed_question_count or score.failed_search_count else 0
+
+
+def _compare(before_dirs: list[Path], after_dirs: list[Path]) -> int:
+    try:
+        comparison = compare_runs(
+            before=[load_run(run_dir) for run_dir in before_dirs],
+            after=[load_run(run_dir) for run_dir in after_dirs],
+        )
+    except (CasesError, RunStoreError, ComparisonError) as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
+    print(format_comparison_table(comparison))
+    sides = (comparison.before, comparison.after)
+    return 1 if any(side.failed_question_count or side.failed_search_count for side in sides) else 0
 
 
 async def _measure_cases(

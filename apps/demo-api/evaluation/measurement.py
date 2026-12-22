@@ -183,6 +183,7 @@ async def measure_chat(
             if call["name"] in _SEARCH_TOOL_NAMES
         ),
         failed_search_count=failed_search_count,
+        text_after_last_search=not searched_since_text,
         basis=DeclaredBasis(
             rejected_id_count=len(basis["rejected"]),
             cited_block_ids=tuple(UUID(citation["block_id"]) for citation in trace["citations"]),
