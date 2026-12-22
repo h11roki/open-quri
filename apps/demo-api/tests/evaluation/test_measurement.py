@@ -1,5 +1,6 @@
 """測定のテスト: 本物のチャットエンジンと検索のツールを通す"""
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import AsyncIterator
@@ -98,8 +99,11 @@ async def test_検索の前に出た文は画面の最初の文字にだけ数�
     assert measured.first_text_s < measured.first_answer_text_s
 
 
+_PAUSE_IN_TEXT_S = 0.2
+
+
 def _make_model_silent_after_searches(*texts_with_search: str) -> FunctionModel:
-    """渡した文を 1 つ出すごとに検索し、最後の検索のあとは空白だけを出して終わるモデル"""
+    """渡した文を途中で間を空けて 1 つ出すごとに検索し、最後の検索のあとは空白だけを出して終わるモデル"""
 
     async def stream_fn(
         messages: list[ModelMessage], _info: AgentInfo
@@ -108,7 +112,10 @@ def _make_model_silent_after_searches(*texts_with_search: str) -> FunctionModel:
         if position >= len(texts_with_search):
             yield "\n"
             return
-        yield texts_with_search[position]
+        text = texts_with_search[position]
+        yield text[:1]
+        await asyncio.sleep(_PAUSE_IN_TEXT_S)
+        yield text[1:]
         yield {
             0: DeltaToolCall(
                 name="vector_search",
@@ -130,7 +137,8 @@ async def test_最後の検索のあとに本文が無ければ直前に出た�
     assert isinstance(measured, Answered)
     assert measured.answer.strip() == "教材を調べます。回答です。"
     assert len(measured.searches) == 2
-    assert measured.first_text_s < measured.first_answer_text_s < measured.completed_s
+    assert measured.first_answer_text_s - measured.first_text_s >= _PAUSE_IN_TEXT_S
+    assert measured.completed_s - measured.first_answer_text_s >= _PAUSE_IN_TEXT_S
 
 
 async def test_本文が一度も出なければ失敗として記録する(
@@ -142,6 +150,41 @@ async def test_本文が一度も出なければ失敗として記録する(
 
     assert isinstance(measured, Failed)
     assert measured.reason == "回答の本文が無い"
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "json_args", "failed_search_count"),
+    [
+        pytest.param("vector_search", "{}", 1, id="引数が不正で実行されなかった検索は失敗"),
+        pytest.param("keyword_search", '{"query": "xyzzy"}', 0, id="0 件の検索は失敗ではない"),
+    ],
+)
+async def test_失敗した検索と0件の検索を区別する(
+    eval_settings: AgentSettings,
+    index_conn: sqlite3.Connection,
+    tmp_path: Path,
+    tool_name: str,
+    json_args: str,
+    failed_search_count: int,
+) -> None:
+    async def stream_fn(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        if any(isinstance(message, ModelResponse) for message in messages):
+            yield "回答です。"
+        else:
+            yield {0: DeltaToolCall(name=tool_name, json_args=json_args, tool_call_id="call_0")}
+
+    measured = await _measure(
+        FunctionModel(stream_function=stream_fn, model_name=MODEL_NAME),
+        eval_settings,
+        index_conn,
+        tmp_path,
+    )
+
+    assert isinstance(measured, Answered)
+    assert measured.searches[0].block_ids == ()
+    assert measured.failed_search_count == failed_search_count
 
 
 async def test_モデルの失敗は理由と要求の回数を残して失敗として記録する(

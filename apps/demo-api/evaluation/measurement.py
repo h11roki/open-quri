@@ -43,7 +43,7 @@ from src.infrastructure.llm_provider import LlmProvider
 
 _EVALUATION_USER = UserId(value="evaluation")
 _SEARCH_TOOL_NAMES = frozenset({"keyword_search", "vector_search"})
-_SEARCH_FAILED_OUTPUT = "（教材検索でエラーが発生しました）"
+_COMPLETED_SEARCH_PREFIXES = ("[block_id:", "（関連する教材が見つかりませんでした）")
 
 
 class RequestCounter:
@@ -113,6 +113,7 @@ async def measure_chat(
     """質問を 1 回送り、答え終えるまでを測る。
 
     最後の検索のあとに本文が無ければ、その直前に出た本文を回答とみなす（ADR 0002）。
+    検索のツールは失敗を例外ではなく文で返すので、成功の形でない結果をすべて失敗に数える。
     モデルの失敗は利用者にも回答が出ないので、測定を続けて Failed として記録する。
     それ以外の例外は測定の環境の問題なので、そのまま伝える。
     """
@@ -145,7 +146,7 @@ async def measure_chat(
                         searched_since_text = False
                 case ToolOutputAvailableEvent(output=output):
                     searched_since_text = True
-                    if output.get("result") == _SEARCH_FAILED_OUTPUT:
+                    if not str(output.get("result")).startswith(_COMPLETED_SEARCH_PREFIXES):
                         failed_search_count += 1
                 case StreamCompleted(sequence_id=sequence_id):
                     completed_s = elapsed_s
