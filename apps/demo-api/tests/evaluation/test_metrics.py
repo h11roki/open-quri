@@ -3,8 +3,16 @@
 import pytest
 
 from evaluation.metrics import score_run
-from evaluation.run_store import CaseResult, Failed, FailedDirectSearch, Run
-from tests.evaluation.conftest import answerable, answered, block, result, run, unanswerable
+from evaluation.run_store import CaseResult, Failed, FailedDirectSearch, Grade, Run
+from tests.evaluation.conftest import (
+    answerable,
+    answered,
+    block,
+    judgement,
+    result,
+    run,
+    unanswerable,
+)
 
 
 def _values(target: Run) -> dict[str, dict[str, float]]:
@@ -131,3 +139,41 @@ def test_検索だけの失敗は再現率0にせず失敗した検索に数え�
 
     assert _values(target)["検索だけの再現率@5(vector)"] == {}
     assert score_run(target).failed_search_count == 1
+
+
+def test_要確認と失敗した質問は不合格に数え採点できなかった回答は割合から外す() -> None:
+    grades = {
+        "合格": (Grade.PASS, Grade.PASS),
+        "不合格": (Grade.FAIL, Grade.PASS),
+        "要確認": (Grade.UNSURE, Grade.UNSURE),
+        "採点の失敗": (None, Grade.PASS),
+    }
+    failed = Failed(reason="", request_count=1, failed_search_count=0)
+    target = run(
+        [unanswerable(case_id) for case_id in (*grades, "質問の失敗")],
+        [*(result(case_id, answered()) for case_id in grades), result("質問の失敗", failed)],
+        judgement=judgement(grades),
+    )
+
+    score = score_run(target)
+
+    assert _values(target)["正答率"] == {
+        "合格": 1.0,
+        "不合格": 0.0,
+        "要確認": 0.0,
+        "質問の失敗": 0.0,
+    }
+    assert _values(target)["根拠への忠実さ"] == {
+        "合格": 1.0,
+        "不合格": 1.0,
+        "要確認": 0.0,
+        "採点の失敗": 1.0,
+    }
+    assert (score.unsure_judgement_count, score.failed_judgement_count) == (2, 1)
+
+
+def test_採点していない実行は正答率を出さない() -> None:
+    values = _values(run([unanswerable("a")], [result("a", answered())]))
+
+    assert "正答率" not in values
+    assert "根拠への忠実さ" not in values

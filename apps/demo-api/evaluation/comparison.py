@@ -8,12 +8,13 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from uuid import UUID
 
-from evaluation.metrics import Metric, RunScore, Unit, score_run
-from evaluation.run_store import Answered, Run, RunManifest
+from evaluation.metrics import CORRECTNESS_LABEL, Goal, Metric, RunScore, Unit, score_run
+from evaluation.run_store import Answered, Judge, Run, RunManifest
 
 _REQUIRED_RUN_COUNT = 3
 _MINIMUM_QUESTION_COUNT = 30
 _REQUIRED_QUESTION_PERCENT = 90
+_ACCEPTED_CORRECTNESS_DROP = 0.10
 _RESAMPLE_COUNT = 10_000
 _RANDOM_SEED = 0
 
@@ -28,6 +29,20 @@ class Verdict(Enum):
     NO_EVIDENCE = "差があるとは言えない"
     UNDECIDABLE = "判定できない"
     NOT_JUDGED = "対象外"
+
+
+class QualityVerdict(Enum):
+    KEPT = "保った"
+    NOT_SHOWN = "保ったとは言えない"
+    UNDECIDABLE = "判定できない"
+
+
+@dataclass(frozen=True)
+class Quality:
+    """正答率を保ったかの判定と、その正答率を付けた採点器"""
+
+    judge: Judge
+    verdict: QualityVerdict
 
 
 @dataclass(frozen=True)
@@ -76,22 +91,28 @@ class SideSummary:
     failed_question_count: int
     failed_search_count: int
     no_text_after_last_search_count: int
+    unsure_judgement_count: int
+    failed_judgement_count: int
 
 
 @dataclass(frozen=True)
 class RunsComparison:
+    """quality は、採点していない実行どうしの比較では None"""
+
     question_count: int
     always_answered_question_count: int
     required_question_count: int
     before: SideSummary
     after: SideSummary
     metrics: tuple[MetricComparison, ...]
+    quality: Quality | None
 
 
 def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparison:
     """
     Raises:
-        ComparisonError: 評価セットが違う、同じ側の実行が同じ条件だと言えない、同じ実行が 2 回ある
+        ComparisonError: 評価セットが違う、同じ側の実行が同じ条件だと言えない、同じ実行が 2 回ある、
+            採点器がそろっていない
     """
     _ensure_comparable(before, after)
     citable = frozenset.intersection(*(run.manifest.citable_evidence for run in (*before, *after)))
@@ -102,6 +123,14 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         _MINIMUM_QUESTION_COUNT, math.ceil(question_count * _REQUIRED_QUESTION_PERCENT / 100)
     )
     results_by_question = zip(*(run.results for run in (*before, *after)), strict=True)
+    metrics = tuple(
+        _compare_metric(before_metrics, after_metrics, required_question_count)
+        for before_metrics, after_metrics in zip(
+            zip(*(score.metrics for score in before_scores), strict=True),
+            zip(*(score.metrics for score in after_scores), strict=True),
+            strict=True,
+        )
+    )
     return RunsComparison(
         question_count=question_count,
         always_answered_question_count=sum(
@@ -111,14 +140,10 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         required_question_count=required_question_count,
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
-        metrics=tuple(
-            _compare_metric(before_metrics, after_metrics, required_question_count)
-            for before_metrics, after_metrics in zip(
-                zip(*(score.metrics for score in before_scores), strict=True),
-                zip(*(score.metrics for score in after_scores), strict=True),
-                strict=True,
-            )
-        ),
+        metrics=metrics,
+        quality=_judge_quality(judgement.judge, metrics, required_question_count)
+        if (judgement := before[0].judgement)
+        else None,
     )
 
 
@@ -139,6 +164,8 @@ def _ensure_comparable(before: Sequence[Run], after: Sequence[Run]) -> None:
         raise ComparisonError("評価セットが違う実行は比べられません")
     if len({run.manifest.started_at for run in runs}) < len(runs):
         raise ComparisonError("同じ実行が 2 回渡されています")
+    if len({run.judgement.judge if run.judgement else None for run in runs}) > 1:
+        raise ComparisonError("採点器の違う実行か、採点していない実行が混ざっています")
     for side, side_runs in (("前", before), ("後", after)):
         if len({_conditions(run.manifest) for run in side_runs}) > 1:
             raise ComparisonError(f"{side}の実行に、条件の違うものが混ざっています")
@@ -167,6 +194,8 @@ def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
         no_text_after_last_search_count=sum(
             score.no_text_after_last_search_count for score in scores
         ),
+        unsure_judgement_count=sum(score.unsure_judgement_count for score in scores),
+        failed_judgement_count=sum(score.failed_judgement_count for score in scores),
     )
 
 
@@ -180,8 +209,8 @@ def _compare_metric(
         unit=metric.unit,
         paired=paired,
         verdict=(
-            _judge(paired, metric.unit, required_question_count)
-            if metric.is_primary
+            _judge(paired, metric.goal, metric.unit, required_question_count)
+            if metric.goal
             else Verdict.NOT_JUDGED
         ),
     )
@@ -214,21 +243,43 @@ def _run_means(metrics: Sequence[Metric], case_ids: Sequence[str]) -> tuple[floa
     )
 
 
-def _judge(paired: PairedMeans | None, unit: Unit, required_question_count: int) -> Verdict:
-    """主指標はどれも小さいほど良い"""
-    if paired is None or paired.interval is None:
-        return Verdict.UNDECIDABLE
-    sides = (paired.before_run_means, paired.after_run_means)
-    if min(map(len, sides)) < _REQUIRED_RUN_COUNT:
-        return Verdict.UNDECIDABLE
-    if paired.question_count < required_question_count:
+def _decidable_interval(
+    paired: PairedMeans | None, required_question_count: int
+) -> Interval | None:
+    """回と質問の数が足りていれば、差の区間を返す"""
+    if paired is None or paired.question_count < required_question_count:
+        return None
+    if min(len(paired.before_run_means), len(paired.after_run_means)) < _REQUIRED_RUN_COUNT:
+        return None
+    return paired.interval
+
+
+def _judge(
+    paired: PairedMeans | None, goal: Goal, unit: Unit, required_question_count: int
+) -> Verdict:
+    interval = _decidable_interval(paired, required_question_count)
+    if paired is None or interval is None:
         return Verdict.UNDECIDABLE
     if unit is Unit.SECONDS:
+        sides = (paired.before_run_means, paired.after_run_means)
         largest_gap_between_runs = max(max(means) - min(means) for means in sides)
         if abs(paired.after_mean - paired.before_mean) <= largest_gap_between_runs:
             return Verdict.NO_EVIDENCE
-    if paired.interval.upper < 0:
-        return Verdict.IMPROVED
-    if paired.interval.lower > 0:
-        return Verdict.WORSENED
-    return Verdict.NO_EVIDENCE
+    if interval.lower <= 0 <= interval.upper:
+        return Verdict.NO_EVIDENCE
+    increased = interval.lower > 0
+    return Verdict.IMPROVED if increased is (goal is Goal.INCREASE) else Verdict.WORSENED
+
+
+def _judge_quality(
+    judge: Judge, metrics: Sequence[MetricComparison], required_question_count: int
+) -> Quality:
+    correctness = next(metric for metric in metrics if metric.label == CORRECTNESS_LABEL)
+    interval = _decidable_interval(correctness.paired, required_question_count)
+    if interval is None:
+        verdict = QualityVerdict.UNDECIDABLE
+    elif interval.lower > -_ACCEPTED_CORRECTNESS_DROP:
+        verdict = QualityVerdict.KEPT
+    else:
+        verdict = QualityVerdict.NOT_SHOWN
+    return Quality(judge=judge, verdict=verdict)
