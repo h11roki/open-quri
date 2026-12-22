@@ -15,10 +15,11 @@ from quri_chat_core.infrastructure.trace_record import TraceRecord
 from src.infrastructure.nova_answer_filter import NovaAnswerFilter
 
 _ANSWER = "パーセプトロンは最も単純なニューラルネットワークです。"
+_THINKING_ONLY = ["<thinking>まとめる</thinking>"]
 
 
 def _engine(turns: list[list[str]], records: list[TraceRecord]) -> PydanticAIChatEngine:
-    """turns の文を順に返すエンジン。最後以外の応答は、文のあとに根拠を申告する"""
+    """turns の文を順に返すエンジン。最後の応答と _THINKING_ONLY 以外は、文のあとに根拠を申告する"""
 
     async def stream(
         messages: list[ModelMessage], _info: AgentInfo
@@ -26,7 +27,7 @@ def _engine(turns: list[list[str]], records: list[TraceRecord]) -> PydanticAICha
         index = len(messages) // 2
         for delta in turns[index]:
             yield delta
-        if index < len(turns) - 1:
+        if index < len(turns) - 1 and turns[index] != _THINKING_ONLY:
             yield {
                 1: DeltaToolCall(
                     name="record_answer_basis",
@@ -111,8 +112,18 @@ class TestRepeatedAnswer:
     async def test_3回同じ回答が届いても1回だけ出す(self) -> None:
         assert await _answer([_ANSWER], [_ANSWER], [_ANSWER]) == _ANSWER
 
-    async def test_申告のあとの応答が空でも1回目の回答が残る(self) -> None:
-        assert await _answer([_ANSWER], ["<thinking>済</thinking>"]) == _ANSWER
+    async def test_前の2つの応答をつないだ繰り返しも捨てる(self) -> None:
+        lead = "教材を確認します。"
+
+        assert await _answer([lead], [_ANSWER], [lead + _ANSWER]) == lead + _ANSWER
+
+    async def test_前置きのあとの応答が空ならもう一度生成させて回答を出す(self) -> None:
+        shown = await _answer(["教材を確認します。"], _THINKING_ONLY, [_ANSWER])
+
+        assert shown == f"教材を確認します。{_ANSWER}"
+
+    async def test_回答のあとの応答が空でも回答は1回だけ出る(self) -> None:
+        assert await _answer([_ANSWER], _THINKING_ONLY, [_ANSWER]) == _ANSWER
 
     async def test_前の質問の回答は次の質問に影響しない(self) -> None:
         engine = _engine([[_ANSWER]], [])

@@ -17,6 +17,7 @@ Amazon Nova(チャット)と Amazon Titan Text Embeddings V2(埋め込み)でも
 - demo-api が pydantic-ai の capability(`NovaAnswerFilter`)を渡し、Nova の回答から次の 2 つを除く
   - `<thinking>…</thinking>`。本文のどこにあっても除く。閉じられていなければ、回答かもしれないので消さない
   - 前の応答の文の繰り返し。空白の違いは無視し、先頭から一致する間だけ止める。最後まで一致したら捨て、続きが足されていれば足された分だけを出し、途中で違えば全部を出す
+- `<thinking>` を除くと文が残らない応答は、空のまま返して pydantic-ai にもう一度生成させる。前置きだけで回答が終わるのを防ぐ
 - Nova の温度は 0 にする
 
 ## 理由

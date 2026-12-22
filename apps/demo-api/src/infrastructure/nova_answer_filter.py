@@ -78,14 +78,16 @@ class _ThinkingRemover:
 
 
 class _RepetitionRemover:
-    """分かれて届く本文を、前の応答の文と先頭から一致する間だけ止め、繰り返しなら除く
+    """分かれて届く本文を、前の応答の文か、それらをつないだ文と先頭から一致する間だけ止め、繰り返しなら除く
 
     前の応答と違う文字が届いたら、前の応答の全文に続く部分だけか、全文と一致していなければ
     止めていた文をすべて返す。
     """
 
     def __init__(self, previous_texts: tuple[str, ...]) -> None:
-        self._previous = [_without_whitespace(text) for text in previous_texts]
+        self._previous = [
+            _without_whitespace(text) for text in (*previous_texts, "".join(previous_texts)) if text
+        ]
         self._pending = ""
         self._may_repeat = bool(self._previous)
 
@@ -129,7 +131,8 @@ class NovaAnswerFilter(AbstractCapability[Any]):
     """画面へのストリームと確定した回答の両方から、<thinking> と回答の繰り返しを除く
 
     確定した回答は、画面に出した文をつないだものにする。両者の長さがずれると、エンジンが
-    回答の末尾を二重に出すため。
+    回答の末尾を二重に出すため。ただし、文のない応答は空のまま返し、pydantic-ai にもう一度
+    生成させる。前置きだけで回答が終わるのを防ぐため。
     """
 
     def __init__(self) -> None:
@@ -191,7 +194,7 @@ class NovaAnswerFilter(AbstractCapability[Any]):
             if text.strip():
                 self._previous_texts += (text,)
                 parts.append(dataclasses.replace(part, content=text))
-        if not response.tool_calls and self._shown_text:
+        if not response.tool_calls and self._previous_texts != previous_texts:
             parts = [part for part in parts if not isinstance(part, TextPart)]
             parts.append(TextPart(content=self._shown_text))
         return dataclasses.replace(response, parts=parts)
