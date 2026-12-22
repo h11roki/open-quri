@@ -146,16 +146,17 @@ def test_回どうしの差は前後で比べた質問だけで測る() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question_count", "compared_count", "is_judged"),
+    ("question_count", "compared_count", "required_count", "is_judged"),
     [
-        pytest.param(40, 36, True, id="ちょうど9割"),
-        pytest.param(40, 35, False, id="9割に満たない"),
-        pytest.param(30, 30, True, id="ちょうど30件"),
-        pytest.param(30, 29, False, id="9割以上でも30件に満たない"),
+        pytest.param(40, 36, 36, True, id="ちょうど9割"),
+        pytest.param(40, 35, 36, False, id="9割に満たない"),
+        pytest.param(30, 30, 30, True, id="ちょうど30件"),
+        pytest.param(30, 29, 30, False, id="9割以上でも30件に満たない"),
+        pytest.param(41, 36, 37, False, id="9割の端数は切り上げる"),
     ],
 )
 def test_比べた質問が評価セットの9割かつ30件に満たなければ主指標を判定しない(
-    question_count: int, compared_count: int, is_judged: bool
+    question_count: int, compared_count: int, required_count: int, is_judged: bool
 ) -> None:
     all_answered = _questions(5.0, count=question_count)
     some_failed = all_answered | dict.fromkeys(list(all_answered)[compared_count:])
@@ -168,6 +169,7 @@ def test_比べた質問が評価セットの9割かつ30件に満たなけれ�
     time, cost = _metric(comparison), _metric(comparison, "1 質問あたりの費用")
     assert time.paired is not None
     assert time.paired.question_count == compared_count
+    assert comparison.required_question_count == required_count
     assert time.verdict is (Verdict.IMPROVED if is_judged else Verdict.UNDECIDABLE)
     assert cost.verdict is (Verdict.NO_EVIDENCE if is_judged else Verdict.UNDECIDABLE)
 
