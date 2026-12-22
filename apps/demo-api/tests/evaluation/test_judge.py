@@ -34,11 +34,10 @@ def _capture_prompts(prompts: list[str]) -> FunctionModel:
     return judging_model(grade)
 
 
-async def _prompts_for(case_result: CaseResult, **expectation: object) -> list[str]:
+async def _prompts_for(case_result: CaseResult) -> list[str]:
     prompts: list[str] = []
-    case = unanswerable("a") if expectation.get("unanswerable") else answerable("a", {1})
     await judge_run(
-        run([case], [case_result]),
+        run([answerable("a", {1})], [case_result]),
         judge=JUDGE,
         model=_capture_prompts(prompts),
         block_texts=BLOCK_TEXTS,
@@ -60,10 +59,30 @@ async def test_正答の採点には要点だけを渡し忠実さの採点に�
     assert "<要点>" not in faithfulness
 
 
-async def test_答えが無い質問の正答の採点には教材に無いことを渡す() -> None:
-    correctness, faithfulness = await _prompts_for(result("a", answered()), unanswerable=True)
+async def test_答えが無い質問は見つからないと伝えたかを別の指示で採点する() -> None:
+    instructions: list[str] = []
 
-    assert "教材に答えが無い" in correctness
+    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        instructions.append(info.instructions or "")
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, {"reason": "理由", "grade": "合格"})]
+        )
+
+    await judge_run(
+        run([unanswerable("a"), answerable("b", {1})], [result(i, answered()) for i in "ab"]),
+        judge=JUDGE,
+        model=FunctionModel(respond),
+        block_texts={},
+    )
+
+    no_answer, _, key_points, _ = instructions
+    assert "見つからないと伝えていれば合格" in no_answer
+    assert "要点が全部あり" in key_points
+
+
+async def test_検索で何も得ていない回答の忠実さの採点には教材が無いと渡す() -> None:
+    _, faithfulness = await _prompts_for(result("a", answered()))
+
     assert "検索で得た教材は無い" in faithfulness
 
 

@@ -31,12 +31,19 @@ _COMMON_INSTRUCTIONS = """\
 要確認は、材料を読んでも合否を決められないときだけ選んでください。
 """
 
-_CORRECTNESS_INSTRUCTIONS = f"""{_COMMON_INSTRUCTIONS}
-回答が正しいかを採点します。
-- 要点がある質問: 回答が要点を全部含み、要点と矛盾することを書いていなければ合格です。言い回しは違ってかまいません。\
-要点が 1 つでも抜けているか、矛盾していれば不合格です
-- 教材に答えが無い質問: 教材に見つからないことを伝えていれば合格です。教材にあるかのように答えていれば不合格です
-- 要点に無い補足があっても、要点と矛盾しなければ不合格にしないでください
+_KEY_POINTS_INSTRUCTIONS = f"""{_COMMON_INSTRUCTIONS}
+回答が要点を全部含むかを採点します。
+- 理由には、要点を 1 つずつ取り上げ、回答のどの語句がそれに当たるかを書いてください。当たる語句が無ければ「抜けている」と書いてください
+- 抜けている要点が 1 つでもあるか、要点と矛盾することを書いていれば不合格です
+- 要点が全部あり、矛盾が無ければ合格です。言い回しは違ってかまいません
+- 要点に無い補足は、要点と矛盾しなければ不合格の理由にしないでください
+"""
+
+_NO_ANSWER_INSTRUCTIONS = f"""{_COMMON_INSTRUCTIONS}
+教材に答えが無い質問に対して、回答が「教材に見つからない」と伝えたかを採点します。
+- 理由には、見つからないと伝えている語句を回答から書き写してください。無ければ「伝えていない」と書いてください
+- 教材に見つからないと伝えていれば合格です
+- 伝えずに質問に答えていれば、答えの内容が正しくても不合格です
 """
 
 _FAITHFULNESS_INSTRUCTIONS = f"""{_COMMON_INSTRUCTIONS}
@@ -52,12 +59,12 @@ class JudgeError(Exception):
 
 
 class _Answer(BaseModel):
-    reason: str = Field(description="合否の理由。材料のどこを見て決めたかを 1 文か 2 文で書く")
+    reason: str = Field(description="合否の理由。材料のどこを見て決めたかを書く")
     grade: Grade = Field(description="理由から決めた合否")
 
 
 def identify_judge(*, provider: str, model_name: str) -> Judge:
-    instructions = _CORRECTNESS_INSTRUCTIONS + _FAITHFULNESS_INSTRUCTIONS
+    instructions = _KEY_POINTS_INSTRUCTIONS + _NO_ANSWER_INSTRUCTIONS + _FAITHFULNESS_INSTRUCTIONS
     return Judge(
         provider=provider,
         model_name=model_name,
@@ -93,12 +100,17 @@ async def judge_run(
 ) -> RunJudgement:
     """回答が出た質問を、正答と忠実さに分けて 1 件ずつ採点する"""
     usage = RunUsage()
-    correctness = Agent(model, output_type=_Answer, instructions=_CORRECTNESS_INSTRUCTIONS)
+    key_points = Agent(model, output_type=_Answer, instructions=_KEY_POINTS_INSTRUCTIONS)
+    no_answer = Agent(model, output_type=_Answer, instructions=_NO_ANSWER_INSTRUCTIONS)
     faithfulness = Agent(model, output_type=_Answer, instructions=_FAITHFULNESS_INSTRUCTIONS)
     cases = [
         CaseJudgement(
             case_id=case.id,
-            correctness=await _judge(correctness, _correctness_material(case, result.chat), usage),
+            correctness=await _judge(
+                key_points if isinstance(case.expectation, Answerable) else no_answer,
+                _correctness_material(case, result.chat),
+                usage,
+            ),
             faithfulness=await _judge(
                 faithfulness, _faithfulness_material(case, result.chat, block_texts), usage
             ),
@@ -128,12 +140,11 @@ async def _judge(
 
 
 def _correctness_material(case: EvalCase, chat: Answered) -> str:
-    match case.expectation:
-        case Answerable(key_points=key_points):
-            expected = _tagged("要点", "\n".join(f"- {point}" for point in key_points))
-        case _:
-            expected = "この質問は、教材に答えが無い質問です。"
-    return "\n\n".join((_tagged("質問", case.question), expected, _tagged("回答", chat.answer)))
+    materials = [_tagged("質問", case.question), _tagged("回答", chat.answer)]
+    if isinstance(case.expectation, Answerable):
+        key_points = "\n".join(f"- {point}" for point in case.expectation.key_points)
+        materials.insert(1, _tagged("要点", key_points))
+    return "\n\n".join(materials)
 
 
 def _faithfulness_material(case: EvalCase, chat: Answered, block_texts: Mapping[UUID, str]) -> str:
