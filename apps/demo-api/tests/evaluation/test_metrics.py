@@ -1,0 +1,133 @@
+"""指標の計算を、手で計算した値と比べるテスト"""
+
+import pytest
+
+from evaluation.metrics import score_run
+from evaluation.run_store import CaseResult, Failed, FailedDirectSearch, Run
+from tests.evaluation.conftest import answerable, answered, block, result, run, unanswerable
+
+
+def _values(target: Run) -> dict[str, dict[str, float]]:
+    return {metric.label: metric.values for metric in score_run(target).metrics}
+
+
+def test_根拠の再現率は組ごとにどれか1つが出れば満たしたと数える() -> None:
+    case = answerable("a", {1, 2}, {3})
+    chat = answered(searches=[[9, 2], [8]])
+
+    assert _values(run([case], [result("a", chat)]))["根拠の再現率"] == {"a": 0.5}
+
+
+def test_検索だけの再現率とMRRは検索ごとに分けて計算する() -> None:
+    case = answerable("a", {1}, {3})
+    values = _values(run([case], [result("a", answered(), keyword=[], vector=[7, 3, 1])]))
+
+    assert values["検索だけの再現率@5(keyword)"] == {"a": 0.0}
+    assert values["検索だけの MRR(keyword)"] == {"a": 0.0}
+    assert values["検索だけの再現率@5(vector)"] == {"a": 1.0}
+    assert values["検索だけの MRR(vector)"] == {"a": 0.5}
+
+
+def test_重複の割合は質問の中の全検索をまたいで数える() -> None:
+    cases = [answerable("a", {1}), answerable("b", {1})]
+    values = _values(
+        run(
+            cases,
+            [result("a", answered(searches=[[1, 1], [1, 2]])), result("b", answered(searches=[]))],
+        )
+    )
+
+    assert values["重複の割合"] == {"a": 0.5}
+    assert values["検索の回数"] == {"a": 2.0, "b": 0.0}
+
+
+def test_出典の適合率と再現率() -> None:
+    case = answerable("a", {1, 2}, {3})
+    target = run(
+        [case],
+        [result("a", answered(cited=[1, 8, 9, 7]))],
+        citable_evidence=frozenset({block(1), block(3)}),
+    )
+
+    assert _values(target)["出典の適合率"] == {"a": 0.25}
+    assert _values(target)["出典の再現率"] == {"a": 0.5}
+
+
+def test_出典が無ければ適合率を_出せる正解が無ければ再現率を計算しない() -> None:
+    case = answerable("a", {1})
+
+    values = _values(run([case], [result("a", answered(cited=[]))], citable_evidence=frozenset()))
+
+    assert values["出典の適合率"] == {}
+    assert values["出典の再現率"] == {}
+
+
+def test_答えが無い質問では余計な出典だけを数え検索の再現率に入れない() -> None:
+    values = _values(run([unanswerable("a")], [result("a", answered(cited=[4, 5]))]))
+
+    assert values["答えが無い質問に付いた出典の数"] == {"a": 2.0}
+    assert values["根拠の再現率"] == {}
+    assert values["検索だけの再現率@5(vector)"] == {}
+
+
+def test_申告の誤りを数える() -> None:
+    cases = [answerable("a", {1}), answerable("b", {1})]
+    values = _values(
+        run(
+            cases,
+            [
+                result("a", answered(basis=None)),
+                result("b", answered(rejected_id_count=2)),
+            ],
+        )
+    )
+
+    assert values["申告なしの割合"] == {"a": 1.0, "b": 0.0}
+    assert values["外された ID の数"] == {"a": 0.0, "b": 2.0}
+
+
+def test_費用は入力と出力の単価を分けて掛ける() -> None:
+    chat = answered(input_tokens=1_000_000, output_tokens=500_000)
+
+    values = _values(run([unanswerable("a")], [result("a", chat)]))
+
+    assert values["1 質問あたりの費用"] == {"a": pytest.approx(0.06 + 0.12)}
+
+
+def test_単価の分からないモデルの費用は0にせず値なしにする() -> None:
+    target = run([unanswerable("a")], [result("a", answered())], model_name="unknown")
+
+    assert _values(target)["1 質問あたりの費用"] == {}
+
+
+def test_失敗した質問は件数に数え時間に混ぜない() -> None:
+    cases = [answerable("a", {1}), answerable("b", {1})]
+    score = score_run(
+        run(
+            cases,
+            [
+                result(
+                    "a",
+                    Failed(reason="ModelHTTPError", request_count=1, failed_search_count=3),
+                    vector=[1],
+                ),
+                result("b", answered(failed_search_count=2)),
+            ],
+        )
+    )
+    values = {metric.label: metric.values for metric in score.metrics}
+
+    assert (score.failed_question_count, score.failed_search_count) == (1, 5)
+    assert values["完了まで"] == {"b": 3.0}
+    assert values["検索だけの再現率@5(vector)"] == {"a": 1.0, "b": 0.0}
+
+
+def test_検索だけの失敗は再現率0にせず失敗した検索に数える() -> None:
+    failed = FailedDirectSearch(retriever="vector", reason="TimeoutError")
+    target = run(
+        [answerable("a", {1})],
+        [CaseResult(case_id="a", chat=answered(), direct_searches=(failed,))],
+    )
+
+    assert _values(target)["検索だけの再現率@5(vector)"] == {}
+    assert score_run(target).failed_search_count == 1
