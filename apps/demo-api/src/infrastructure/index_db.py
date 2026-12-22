@@ -112,6 +112,7 @@ class IndexEmbeddingModelMismatchError(Exception):
             f"  検索に使うモデル:   {expected.name}（{expected.dimensions} 次元）\n"
             "索引を作ったときと同じ LLM_PROVIDER で起動するか、"
             "いまの LLM_PROVIDER で build_index.py を実行して索引を作り直してください。"
+            "教材ファイルがなければ、reembed_index.py で既存の索引から作り直せます。"
             "手順は apps/demo-api/README.md を参照してください。"
         )
 

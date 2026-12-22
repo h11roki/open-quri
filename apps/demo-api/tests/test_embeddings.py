@@ -1,7 +1,6 @@
-"""Gemini の埋め込み（GeminiEmbedder）のテスト
+"""Gemini と Bedrock の埋め込みのテスト
 
-google-genai の SDK はそのまま使い、HTTP だけを差し替えて、Gemini API に送る内容と
-返ってきた埋め込みの扱いを確かめる。
+SDK はそのまま使い、HTTP だけを差し替えて、API に送る内容と返ってきた埋め込みの扱いを確かめる。
 """
 
 import json
@@ -10,7 +9,14 @@ import httpx
 from google import genai
 from google.genai import types
 
-from src.infrastructure.embeddings import GEMINI_EMBEDDING_MODEL, GeminiEmbedder
+from src.infrastructure.embeddings import (
+    BEDROCK_EMBEDDING_MODEL,
+    GEMINI_EMBEDDING_MODEL,
+    BedrockEmbedder,
+    GeminiEmbedder,
+)
+from tests.conftest import FakeEmbedder
+from tests.fake_bedrock_api import FakeBedrockApi
 
 _BATCH_EMBED_PATH = f"/v1beta/models/{GEMINI_EMBEDDING_MODEL.name}:batchEmbedContents"
 
@@ -73,3 +79,34 @@ class TestGeminiEmbedder:
 
         assert embedder.model == GEMINI_EMBEDDING_MODEL
         assert GEMINI_EMBEDDING_MODEL.name == "gemini-embedding-001"
+
+
+class TestBedrockEmbedder:
+    async def test_質問は埋め込みモデルと次元数を指定して埋め込む(self) -> None:
+        api = FakeBedrockApi()
+
+        vector = await BedrockEmbedder(api.create_client()).embed("パーセプトロンとは")
+
+        assert vector == await FakeEmbedder(BEDROCK_EMBEDDING_MODEL).embed("パーセプトロンとは")
+        assert api.embed_requests == [
+            (
+                BEDROCK_EMBEDDING_MODEL.name,
+                {"inputText": "パーセプトロンとは", "dimensions": 1024, "normalize": True},
+            )
+        ]
+
+    async def test_教材のチャンクは1件ずつ送り入力順に返す(self) -> None:
+        api = FakeBedrockApi()
+        texts = ["一つ目のチャンク", "二つ目のチャンク", "三つ目のチャンク"]
+
+        vectors = await BedrockEmbedder(api.create_client()).embed_batch(texts)
+
+        assert vectors == await FakeEmbedder(BEDROCK_EMBEDDING_MODEL).embed_batch(texts)
+        assert sorted(body["inputText"] for _, body in api.embed_requests) == sorted(texts)
+
+    def test_埋め込みの種類はTitanの1024次元である(self) -> None:
+        embedder = BedrockEmbedder(FakeBedrockApi().create_client())
+
+        assert embedder.model == BEDROCK_EMBEDDING_MODEL
+        assert BEDROCK_EMBEDDING_MODEL.name == "amazon.titan-embed-text-v2:0"
+        assert BEDROCK_EMBEDDING_MODEL.dimensions == 1024

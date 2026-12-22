@@ -42,3 +42,20 @@ class TestBuildIndexScript:
 
         assert exit_code == 1
         assert "OPENAI_API_KEY" in capsys.readouterr().err
+
+    @pytest.mark.usefixtures("isolated_aws")
+    def test_BedrockでAWSの認証情報がなければログインの方法を示して失敗する(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        materials_dir: Path,
+        tmp_path: Path,
+    ) -> None:
+        monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+        output = tmp_path / "index.sqlite"
+
+        exit_code = main(["--materials-dir", str(materials_dir), "--output", str(output)])
+
+        assert exit_code == 1
+        assert "aws sso login" in capsys.readouterr().err
+        assert not output.exists()

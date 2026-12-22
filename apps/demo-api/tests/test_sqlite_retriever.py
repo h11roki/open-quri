@@ -222,6 +222,7 @@ class TestEnsureIndexEmbeddingModel:
         assert "gemini-embedding-001" in message
         assert "LLM_PROVIDER" in message
         assert "build_index.py" in message
+        assert "reembed_index.py" in message
 
     def test_同じモデル名でも次元数が違えばエラーになる(
         self, index_conn: sqlite3.Connection
