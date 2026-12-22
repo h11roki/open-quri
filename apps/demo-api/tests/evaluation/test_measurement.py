@@ -1,0 +1,146 @@
+"""測定のテスト: 本物のチャットエンジンと検索のツールを通す"""
+
+import sqlite3
+from collections.abc import AsyncIterator
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from evaluation.cases import EvalCase, Lecture, Unanswerable
+from evaluation.measurement import (
+    RequestCounter,
+    RequestCountingLlmProvider,
+    measure_chat,
+    measure_retrieval,
+)
+from evaluation.run_store import Answered, Failed
+from src.config import AgentSettings
+from src.infrastructure.retrieval.sqlite_retriever import SqliteVectorRetriever
+from src.main import create_app
+from tests.conftest import FakeEmbedder
+from tests.evaluation.conftest import (
+    MODEL_NAME,
+    SEARCH_QUERY,
+    FakeLlmProvider,
+    make_searching_model,
+    unanswerable,
+)
+
+
+async def _measure(
+    model: Model,
+    settings: AgentSettings,
+    index_conn: sqlite3.Connection,
+    tmp_path: Path,
+    case: EvalCase | None = None,
+) -> Answered | Failed:
+    counter = RequestCounter()
+    trace_file = tmp_path / "traces.jsonl"
+    app = create_app(
+        settings.model_copy(update={"quri_trace": True, "quri_trace_file": str(trace_file)}),
+        index_conn=index_conn,
+        llm_provider=RequestCountingLlmProvider(FakeLlmProvider(model), counter),
+    )
+    return await measure_chat(
+        case or unanswerable("a"),
+        use_case=app.state.chat_use_case,
+        counter=counter,
+        trace_file=trace_file,
+    )
+
+
+async def test_検索と出典と要求の回数とトークンを記録する(
+    eval_settings: AgentSettings,
+    index_conn: sqlite3.Connection,
+    tmp_path: Path,
+) -> None:
+    returned = await SqliteVectorRetriever(index_conn, FakeEmbedder()).search(SEARCH_QUERY)
+
+    measured = await _measure(make_searching_model(), eval_settings, index_conn, tmp_path)
+
+    assert isinstance(measured, Answered)
+    assert measured.answer == "回答です。"
+    assert measured.request_count == 3
+    assert [search.tool_name for search in measured.searches] == ["vector_search"]
+    assert measured.searches[0].block_ids == tuple(found.block_id for found in returned)
+    assert measured.cited_block_ids == (returned[0].block_id,)
+    assert measured.basis_declared
+    assert measured.input_tokens > 0
+    assert measured.output_tokens > 0
+    assert 0 < measured.first_answer_text_s <= measured.completed_s
+
+
+async def test_検索の前に出た文は画面の最初の文字にだけ数える(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    model = make_searching_model(text_before_search="教材を調べます。")
+
+    measured = await _measure(model, eval_settings, index_conn, tmp_path)
+
+    assert isinstance(measured, Answered)
+    assert measured.answer == "教材を調べます。回答です。"
+    assert measured.first_text_s < measured.first_answer_text_s
+
+
+async def test_モデルの失敗は理由と要求の回数を残して失敗として記録する(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    async def failing_stream(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+        raise ModelHTTPError(status_code=429, model_name=MODEL_NAME)
+        yield ""
+
+    measured = await _measure(
+        FunctionModel(stream_function=failing_stream, model_name=MODEL_NAME),
+        eval_settings,
+        index_conn,
+        tmp_path,
+    )
+
+    assert isinstance(measured, Failed)
+    assert "429" in measured.reason
+    assert measured.request_count == 1
+
+
+async def test_モデル以外の例外は記録せずに伝える(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    async def disconnected(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+        raise ConnectionError
+        yield ""
+
+    with pytest.raises(ConnectionError):
+        await _measure(
+            FunctionModel(stream_function=disconnected, model_name=MODEL_NAME),
+            eval_settings,
+            index_conn,
+            tmp_path,
+        )
+
+
+async def test_講義を絞った質問はチャットでも検索だけでもその講義だけを探す(
+    eval_settings: AgentSettings,
+    index_conn: sqlite3.Connection,
+    block_ids: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    case = EvalCase(
+        id="a",
+        question="パーセプトロンとは",
+        lecture=Lecture(course_slug="stats", lecture_slug="prob"),
+        expectation=Unanswerable(),
+    )
+
+    measured = await _measure(make_searching_model(), eval_settings, index_conn, tmp_path, case)
+    (direct,) = await measure_retrieval(
+        case, {"vector": SqliteVectorRetriever(index_conn, FakeEmbedder())}
+    )
+
+    assert isinstance(measured, Answered)
+    prob_only = {UUID(block_ids["prob.txt"])}
+    assert set(measured.searches[0].block_ids) == prob_only
+    assert set(direct.block_ids) == prob_only
