@@ -1,6 +1,7 @@
 """共有フィクスチャ: フェイク埋め込みとテスト用教材索引、API テスト用フィクスチャ"""
 
 import json
+import os
 import sqlite3
 import zlib
 from collections.abc import AsyncIterator
@@ -241,3 +242,17 @@ def parse_sse_events(body: str) -> list[dict]:
             continue
         events.append(_json.loads(payload))
     return events
+
+
+@pytest.fixture
+def isolated_aws(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """開発者の .env と AWS の設定を読まないようにし、空の AWS の設定ファイルのパスを返す"""
+    monkeypatch.chdir(tmp_path)
+    for name in [name for name in os.environ if name.startswith("AWS_")]:
+        monkeypatch.delenv(name)
+    config_file = tmp_path / "aws-config"
+    config_file.touch()
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config_file))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "aws-credentials"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    return config_file

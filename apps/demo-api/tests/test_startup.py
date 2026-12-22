@@ -14,7 +14,11 @@ from quri_chat_core.domain.value_objects.thread_id import ThreadId
 from quri_chat_core.infrastructure.trace_record import TraceRecord
 
 from src.config import AgentSettings
-from src.infrastructure.embeddings import GEMINI_EMBEDDING_MODEL, OPENAI_EMBEDDING_MODEL
+from src.infrastructure.embeddings import (
+    BEDROCK_EMBEDDING_MODEL,
+    GEMINI_EMBEDDING_MODEL,
+    OPENAI_EMBEDDING_MODEL,
+)
 from src.infrastructure.index_builder import build_index
 from src.infrastructure.index_db import (
     EmbeddingModel,
@@ -107,6 +111,23 @@ class TestValidateSettings:
         with pytest.raises(RuntimeError) as exc_info:
             validate_settings(settings)
         assert "ANSWER_AGENT_MODEL_NAME=<model-name>  # 例: gemini-" in str(exc_info.value)
+
+    def test_BedrockではAPIキーがなくても例外なし(self) -> None:
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            openai_api_key="",
+            gemini_api_key="",
+            answer_agent_model_name="us.amazon.nova-lite-v1:0",
+        )
+        validate_settings(settings)  # 例外なし
+
+    def test_BedrockでANSWER_AGENT_MODEL_NAME未設定ならNovaのモデル名を例に示す(self) -> None:
+        settings = AgentSettings(llm_provider="bedrock", answer_agent_model_name="")
+        with pytest.raises(RuntimeError) as exc_info:
+            validate_settings(settings)
+        assert "ANSWER_AGENT_MODEL_NAME=<model-name>  # 例: us.amazon.nova-lite" in str(
+            exc_info.value
+        )
 
     def test_対応していないLLM_PROVIDERは設定の読み込みで拒否される(self) -> None:
         with pytest.raises(ValidationError, match="llm_provider"):
@@ -236,6 +257,21 @@ class TestCreateAppEmbeddingModelCheck:
         app = create_app(settings, index_conn=conn)
 
         assert app is not None
+
+    @pytest.mark.usefixtures("isolated_aws")
+    async def test_AWSの認証情報がなければBedrockでは起動に失敗しログインの方法を示す(
+        self, materials_dir: Path, tmp_path: Path, connections: list[sqlite3.Connection]
+    ) -> None:
+        conn = await _connect_index_built_with(BEDROCK_EMBEDDING_MODEL, materials_dir, tmp_path)
+        connections.append(conn)
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            answer_agent_model_name="us.amazon.nova-lite-v1:0",
+            chat_db_path=str(tmp_path / "chat.sqlite"),
+        )
+
+        with pytest.raises(RuntimeError, match="aws sso login"):
+            create_app(settings, index_conn=conn)
 
     async def test_OpenAIの埋め込みで作った索引をGeminiで検索しようとすると起動に失敗する(
         self, materials_dir: Path, tmp_path: Path, connections: list[sqlite3.Connection]

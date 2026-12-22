@@ -38,6 +38,7 @@ from src.presentation.streaming.chat import router as chat_router
 _EXAMPLE_MODEL_NAMES: dict[LlmProviderName, str] = {
     "openai": "gpt-5.6-luna",
     "gemini": "gemini-3.5-flash-lite（Gemini API の無料枠で使える）",
+    "bedrock": "us.amazon.nova-lite-v1:0",
 }
 
 
@@ -47,7 +48,8 @@ def validate_settings(settings: AgentSettings) -> None:
     Raises:
         RuntimeError: 必須設定が未設定の場合
     """
-    settings.require_api_key()
+    if settings.llm_provider != "bedrock":
+        settings.require_api_key(settings.llm_provider)
     if not settings.answer_agent_model_name:
         raise RuntimeError(
             "ANSWER_AGENT_MODEL_NAME が設定されていません。\n"
@@ -86,7 +88,8 @@ def create_app(
             settings.llm_provider から生成。chat_engine を注入したときは使わない。
 
     Raises:
-        RuntimeError: LLM_PROVIDER に対応する API キー / ANSWER_AGENT_MODEL_NAME が未設定
+        RuntimeError: LLM_PROVIDER に対応する API キー / ANSWER_AGENT_MODEL_NAME が未設定、
+            または AWS の認証情報を取得できない
         IndexNotFoundError: index.sqlite が見つからない
         IndexEmbeddingModelMismatchError: 索引の埋め込みモデルが LLM_PROVIDER の埋め込みと違う
     """
@@ -143,6 +146,7 @@ def create_app(
             model=model,
             tool_factories=[keyword_factory, vector_factory],
             usage_limits=DEFAULT_USAGE_LIMITS,
+            capabilities=llm_provider.create_chat_capabilities(),
             trace_sink=trace_log.receive if trace_log is not None else None,
         )
 
