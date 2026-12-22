@@ -37,6 +37,6 @@ Amazon Nova(チャット)と Amazon Titan Text Embeddings V2(埋め込み)でも
 
 ## 影響
 
-- boto3 と、付いてくる 5 つのパッケージ(botocore、s3transfer、jmespath、python-dateutil、tzdata)が依存に加わる
+- boto3 と、付いてくる 5 つのパッケージ(botocore、s3transfer、jmespath、python-dateutil、six)が依存に加わる
 - SSO の期限が切れるたびにログインし直す必要がある。使用中に切れると、画面には一般的なエラーだけが出て、原因はサーバーのログに残る
 - エンジンを `create_app` を通さずに組み立てるときは、`LlmProvider.create_chat_capabilities()` の戻り値も渡さないと `<thinking>` が回答に混ざる
