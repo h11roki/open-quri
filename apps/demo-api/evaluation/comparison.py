@@ -14,7 +14,7 @@ from evaluation.run_store import Answered, Judge, Run, RunManifest
 _REQUIRED_RUN_COUNT = 3
 _MINIMUM_QUESTION_COUNT = 30
 _REQUIRED_QUESTION_PERCENT = 90
-_ACCEPTED_CORRECTNESS_DROP = 0.10
+ACCEPTED_CORRECTNESS_DROP = 0.10
 _RESAMPLE_COUNT = 10_000
 _RANDOM_SEED = 0
 
@@ -28,7 +28,7 @@ class Verdict(Enum):
     WORSENED = "悪化"
     NO_EVIDENCE = "差があるとは言えない"
     UNDECIDABLE = "判定できない"
-    NOT_JUDGED = "対象外"
+    NOT_PRIMARY = "対象外"
 
 
 class QualityVerdict(Enum):
@@ -74,7 +74,7 @@ class PairedMeans:
 
 @dataclass(frozen=True)
 class MetricComparison:
-    """paired が None なら比べられる質問が無い。主指標でなければ verdict は NOT_JUDGED"""
+    """paired が None なら比べられる質問が無い。主指標でなければ verdict は NOT_PRIMARY"""
 
     label: str
     unit: Unit
@@ -141,7 +141,7 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
         metrics=metrics,
-        quality=_judge_quality(judgement.judge, metrics, required_question_count)
+        quality=_decide_quality(judgement.judge, metrics, required_question_count)
         if (judgement := before[0].judgement)
         else None,
     )
@@ -209,9 +209,9 @@ def _compare_metric(
         unit=metric.unit,
         paired=paired,
         verdict=(
-            _judge(paired, metric.goal, metric.unit, required_question_count)
+            _decide(paired, metric.goal, metric.unit, required_question_count)
             if metric.goal
-            else Verdict.NOT_JUDGED
+            else Verdict.NOT_PRIMARY
         ),
     )
 
@@ -254,7 +254,7 @@ def _decidable_interval(
     return paired.interval
 
 
-def _judge(
+def _decide(
     paired: PairedMeans | None, goal: Goal, unit: Unit, required_question_count: int
 ) -> Verdict:
     interval = _decidable_interval(paired, required_question_count)
@@ -271,14 +271,14 @@ def _judge(
     return Verdict.IMPROVED if increased is (goal is Goal.INCREASE) else Verdict.WORSENED
 
 
-def _judge_quality(
+def _decide_quality(
     judge: Judge, metrics: Sequence[MetricComparison], required_question_count: int
 ) -> Quality:
     correctness = next(metric for metric in metrics if metric.label == CORRECTNESS_LABEL)
     interval = _decidable_interval(correctness.paired, required_question_count)
     if interval is None:
         verdict = QualityVerdict.UNDECIDABLE
-    elif interval.lower > -_ACCEPTED_CORRECTNESS_DROP:
+    elif interval.lower > -ACCEPTED_CORRECTNESS_DROP:
         verdict = QualityVerdict.KEPT
     else:
         verdict = QualityVerdict.NOT_SHOWN

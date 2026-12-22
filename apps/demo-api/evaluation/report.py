@@ -6,7 +6,11 @@ from collections import Counter
 
 from evaluation.agreement import Agreement, AgreementReport
 from evaluation.cases import CaseKind
-from evaluation.comparison import MetricComparison, RunsComparison
+from evaluation.comparison import (
+    ACCEPTED_CORRECTNESS_DROP,
+    MetricComparison,
+    RunsComparison,
+)
 from evaluation.metrics import Metric, RunScore, Unit
 from evaluation.prices import MODEL_PRICES
 from evaluation.run_store import Judge, Run, RunJudgement, RunManifest
@@ -67,7 +71,7 @@ def format_comparison_table(comparison: RunsComparison) -> str:
         f"後: {after.run_count} 回、{_format_conditions(after.manifest)}",
         f"評価セット: {comparison.question_count} 件、うち前後のすべての回で回答できた質問: "
         f"{comparison.always_answered_question_count} 件"
-        f"（判定には {comparison.required_question_count} 件以上が必要）",
+        f"（判定には、各行の「質問の数」が {comparison.required_question_count} 件以上必要）",
         *_quality_lines(comparison),
         "",
         "| 指標 | 前 | 後 | 差 | 差の 95% 区間 | 質問の数 | 判定 |",
@@ -116,7 +120,8 @@ def _quality_lines(comparison: RunsComparison) -> list[str]:
         return ["採点: なし"]
     return [
         _format_judge(comparison.quality.judge),
-        f"品質（正答率の差の 95% 区間の下限が -10 ポイントより上か）: {comparison.quality.verdict.value}",
+        f"品質（正答率の差の 95% 区間の下限が "
+        f"-{ACCEPTED_CORRECTNESS_DROP * 100:.0f} ポイントより上か）: {comparison.quality.verdict.value}",
         "正答率と品質の判定は、agreement の基準に届いた採点器のときだけ根拠に使う",
     ]
 

@@ -215,7 +215,7 @@ def test_主指標でない指標は判定の対象にしない() -> None:
     comparison = compare_runs(before=_before({"a": 5.0}), after=_after({"a": 1.0}))
 
     judged = {
-        metric.label for metric in comparison.metrics if metric.verdict is not Verdict.NOT_JUDGED
+        metric.label for metric in comparison.metrics if metric.verdict is not Verdict.NOT_PRIMARY
     }
     assert judged == {FIRST_ANSWER_TEXT, "1 質問あたりの費用"}
 
@@ -337,7 +337,7 @@ def test_正答率は大きいほど良いとして判定し品質を保った�
     comparison = _compare_wrong_counts(before, after)
 
     assert _metric(comparison, "正答率").verdict is verdict
-    assert _metric(comparison, "根拠への忠実さ").verdict is Verdict.NOT_JUDGED
+    assert _metric(comparison, "根拠への忠実さ").verdict is Verdict.NOT_PRIMARY
     assert comparison.quality == Quality(JUDGE, quality)
 
 

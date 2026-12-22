@@ -10,6 +10,7 @@ from evaluation.run_store import (
     RunStoreError,
     append_result,
     create_run,
+    load_measured_run,
     load_run,
     save_judgement,
 )
@@ -61,6 +62,15 @@ def test_回答が出た質問と採点がそろわない実行を断る(tmp_pat
 
     with pytest.raises(RunStoreError, match="一致しません"):
         load_run(run_dir)
+
+
+def test_壊れた採点があっても測った結果だけなら読める(tmp_path: Path) -> None:
+    run_dir = _save_run(tmp_path)
+    (run_dir / "judgement.json").write_text('{"judge":', encoding="utf-8")
+
+    with pytest.raises(RunStoreError, match="読めません"):
+        load_run(run_dir)
+    assert load_measured_run(run_dir) == run(CASES, RESULTS)
 
 
 def _save_run(tmp_path: Path) -> Path:

@@ -76,7 +76,7 @@ def test_比較の表は差に符号を付け割合の差はポイントで出�
     table = format_comparison_table(compare_runs(before=[before], after=[after]))
 
     assert (
-        "評価セット: 2 件、うち前後のすべての回で回答できた質問: 2 件（判定には 30 件以上が必要）"
+        "評価セット: 2 件、うち前後のすべての回で回答できた質問: 2 件（判定には、各行の「質問の数」が 30 件以上必要）"
         in table
     )
     ratio_change = "-100.0 ポイント"

@@ -1,13 +1,13 @@
 """保存した回答を LLM で採点する。基準は docs/adr/0002-rag-evaluation.md"""
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Mapping
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
-from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
@@ -53,9 +53,11 @@ _FAITHFULNESS_INSTRUCTIONS = f"""{_COMMON_INSTRUCTIONS}
 - 教材に見つからないと伝える文や、一般的な知識だと断った文は、不合格の理由にしないでください
 """
 
+_NO_MATERIALS = "検索で得た教材は無い。"
+
 
 class JudgeError(Exception):
-    """採点に要る材料がそろわない"""
+    """採点に要る材料がそろわないか、1 件も採点できない"""
 
 
 class _Answer(BaseModel):
@@ -64,7 +66,15 @@ class _Answer(BaseModel):
 
 
 def identify_judge(*, provider: str, model_name: str) -> Judge:
-    instructions = _KEY_POINTS_INSTRUCTIONS + _NO_ANSWER_INSTRUCTIONS + _FAITHFULNESS_INSTRUCTIONS
+    instructions = "\n".join(
+        (
+            _KEY_POINTS_INSTRUCTIONS,
+            _NO_ANSWER_INSTRUCTIONS,
+            _FAITHFULNESS_INSTRUCTIONS,
+            _NO_MATERIALS,
+            json.dumps(_Answer.model_json_schema(), sort_keys=True),
+        )
+    )
     return Judge(
         provider=provider,
         model_name=model_name,
@@ -98,7 +108,11 @@ def read_searched_blocks(run: Run, index_conn: sqlite3.Connection) -> dict[UUID,
 async def judge_run(
     run: Run, *, judge: Judge, model: Model, block_texts: Mapping[UUID, str]
 ) -> RunJudgement:
-    """回答が出た質問を、正答と忠実さに分けて 1 件ずつ採点する"""
+    """回答が出た質問を、正答と忠実さに分けて 1 件ずつ採点する。
+
+    Raises:
+        JudgeError: 1 件も採点できなかった
+    """
     usage = RunUsage()
     key_points = Agent(model, output_type=_Answer, instructions=_KEY_POINTS_INSTRUCTIONS)
     no_answer = Agent(model, output_type=_Answer, instructions=_NO_ANSWER_INSTRUCTIONS)
@@ -118,6 +132,14 @@ async def judge_run(
         for case, result in zip(run.cases, run.results, strict=True)
         if isinstance(result.chat, Answered)
     ]
+    failures = [
+        criterion
+        for case in cases
+        for criterion in (case.correctness, case.faithfulness)
+        if isinstance(criterion, JudgementFailed)
+    ]
+    if cases and len(failures) == 2 * len(cases):
+        raise JudgeError(f"1 件も採点できませんでした: {failures[0].reason}")
     return RunJudgement(
         judge=judge,
         input_tokens=usage.input_tokens,
@@ -129,10 +151,11 @@ async def judge_run(
 async def _judge(
     agent: Agent[None, _Answer], material: str, total_usage: RunUsage
 ) -> CriterionJudgement:
+    """例外の型は提供元ごとに違う。済んだ採点を捨てないよう、どの例外も失敗として記録する"""
     usage = RunUsage()
     try:
         answer = (await agent.run(material, usage=usage)).output
-    except AgentRunError as e:
+    except Exception as e:
         return JudgementFailed(reason=f"{type(e).__name__}: {e}")
     finally:
         total_usage.incr(usage)
@@ -149,7 +172,7 @@ def _correctness_material(case: EvalCase, chat: Answered) -> str:
 
 def _faithfulness_material(case: EvalCase, chat: Answered, block_texts: Mapping[UUID, str]) -> str:
     texts = [block_texts[block_id] for block_id in dict.fromkeys(chat.searched_block_ids)]
-    materials = _tagged("教材", "\n\n".join(texts)) if texts else "検索で得た教材は無い。"
+    materials = _tagged("教材", "\n\n".join(texts)) if texts else _NO_MATERIALS
     return "\n\n".join((_tagged("質問", case.question), materials, _tagged("回答", chat.answer)))
 
 

@@ -76,9 +76,35 @@ def test_judgeは検索で得た全文を渡して保存した回答を採点し
     assert "| 根拠への忠実さ | 100.0% |" in output
 
 
-def test_採点できなかった回答があれば終了コード1を返す(
+def test_一部だけ採点できなければ件数を出して終了コード1を返す(
     run_dir: Path, eval_settings: AgentSettings, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    exit_code = main(
+        ["judge", str(run_dir), *JUDGE_ARGS],
+        settings=eval_settings,
+        judge_llm_provider=_judge_provider(_fail_on_key_points),
+    )
+
+    assert exit_code == 1
+    assert "| 採点できなかった回答 | 1 件 |" in capsys.readouterr().out
+
+
+def _fail_on_key_points(prompt: str) -> Grade:
+    if "<要点>" in prompt:
+        raise ConnectionError
+    return Grade.PASS
+
+
+def test_1件も採点できなければ前の採点を残して理由を出す(
+    run_dir: Path, eval_settings: AgentSettings, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(
+        ["judge", str(run_dir), *JUDGE_ARGS],
+        settings=eval_settings,
+        judge_llm_provider=_judge_provider(),
+    )
+    before = load_run(run_dir).judgement
+
     exit_code = main(
         ["judge", str(run_dir), *JUDGE_ARGS],
         settings=eval_settings,
@@ -88,7 +114,21 @@ def test_採点できなかった回答があれば終了コード1を返す(
     )
 
     assert exit_code == 1
-    assert "| 採点できなかった回答 | 4 件 |" in capsys.readouterr().out
+    assert "429" in capsys.readouterr().err
+    assert load_run(run_dir).judgement == before
+
+
+def test_壊れた採点は採点し直せる(run_dir: Path, eval_settings: AgentSettings) -> None:
+    (run_dir / "judgement.json").write_text("{", encoding="utf-8")
+
+    exit_code = main(
+        ["judge", str(run_dir), *JUDGE_ARGS],
+        settings=eval_settings,
+        judge_llm_provider=_judge_provider(),
+    )
+
+    assert exit_code == 0
+    assert load_run(run_dir).judgement is not None
 
 
 def test_測ったときと違う索引では採点しない(

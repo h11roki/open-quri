@@ -92,14 +92,15 @@ def test_一致を回答のモデルごとにも出す() -> None:
     }
 
 
-def test_採点できなかった回答は計算から外し件数を出す() -> None:
+def test_採点できなかった回答は人と食い違ったものとして数える() -> None:
     correctness = measure_agreement(
         [_judged_run(None, FAIL, PASS)], _labels(FAIL, FAIL, PASS)
     ).correctness
 
     assert correctness.overall.unjudged_count == 1
-    assert correctness.overall.label_count == 2
-    assert correctness.overall.fail_recall == 1.0
+    assert correctness.overall.label_count == 3
+    assert correctness.overall.fail_recall == 0.5
+    assert correctness.overall.kappa == pytest.approx((2 / 3 - 4 / 9) / (1 - 4 / 9))
 
 
 def test_ラベルの無い回答は計算に入れない() -> None:

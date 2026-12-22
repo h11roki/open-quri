@@ -38,6 +38,7 @@ from evaluation.run_store import (
     RunStoreError,
     append_result,
     create_run,
+    load_measured_run,
     load_run,
     save_judgement,
 )
@@ -115,7 +116,7 @@ def main(
                 settings = settings or _load_settings()
                 return _judge(
                     args.run_dirs,
-                    _create_grader(args.judge, settings, judge_llm_provider),
+                    _create_judge_model(args.judge, settings, judge_llm_provider),
                     index_path=Path(settings.index_db_path),
                 )
             case _:
@@ -125,7 +126,7 @@ def main(
                     args.output_dir or _RUNS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}",
                     settings=settings,
                     llm_provider=llm_provider or _create_chat_provider(settings),
-                    grader=_create_grader(args.judge, settings, judge_llm_provider)
+                    judge=_create_judge_model(args.judge, settings, judge_llm_provider)
                     if args.judge
                     else None,
                 )
@@ -149,10 +150,10 @@ class SettingsError(Exception):
 
 
 @dataclass(frozen=True)
-class _Grader:
+class _JudgeWithModel:
     """採点器と、それを呼ぶモデル"""
 
-    judge: Judge
+    identity: Judge
     model: Model
 
 
@@ -180,16 +181,16 @@ def _create_chat_provider(settings: AgentSettings) -> LlmProvider:
         raise SettingsError(str(e)) from e
 
 
-def _create_grader(
+def _create_judge_model(
     judge: Judge, settings: AgentSettings, llm_provider: LlmProvider | None
-) -> _Grader:
+) -> _JudgeWithModel:
     try:
         llm_provider = llm_provider or create_llm_provider(
             settings.model_copy(update={"llm_provider": judge.provider})
         )
     except RuntimeError as e:
         raise SettingsError(str(e)) from e
-    return _Grader(judge=judge, model=llm_provider.create_chat_model(judge.model_name))
+    return _JudgeWithModel(identity=judge, model=llm_provider.create_chat_model(judge.model_name))
 
 
 def _run(
@@ -198,7 +199,7 @@ def _run(
     *,
     settings: AgentSettings,
     llm_provider: LlmProvider,
-    grader: _Grader | None,
+    judge: _JudgeWithModel | None,
 ) -> int:
     cases = load_cases(cases_path)
     index_path = Path(settings.index_db_path)
@@ -238,14 +239,14 @@ def _run(
         )
     finally:
         index_conn.close()
-    if grader:
-        return _judge([run_dir], grader, index_path=index_path)
+    if judge:
+        return _judge([run_dir], judge, index_path=index_path)
     return _report(run_dir)
 
 
-def _judge(run_dirs: list[Path], grader: _Grader, *, index_path: Path) -> int:
+def _judge(run_dirs: list[Path], judge: _JudgeWithModel, *, index_path: Path) -> int:
     """全部の実行を採点できると確かめてから、採点して表を出す"""
-    runs = {run_dir: load_run(run_dir) for run_dir in run_dirs}
+    runs = {run_dir: load_measured_run(run_dir) for run_dir in run_dirs}
     index_conn = connect_index(index_path)
     try:
         index_sha256 = _sha256(index_path)
@@ -262,7 +263,7 @@ def _judge(run_dirs: list[Path], grader: _Grader, *, index_path: Path) -> int:
         for run_dir, run in runs.items():
             print(f"採点しています: {run_dir}", file=sys.stderr)
             judgement = await judge_run(
-                run, judge=grader.judge, model=grader.model, block_texts=block_texts[run_dir]
+                run, judge=judge.identity, model=judge.model, block_texts=block_texts[run_dir]
             )
             save_judgement(run_dir, judgement)
 

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from uuid import UUID
 
 import pytest
+from botocore.exceptions import UnauthorizedSSOTokenError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -109,19 +110,40 @@ def _answer_in_text(_messages: list[ModelMessage], _info: AgentInfo) -> ModelRes
     return ModelResponse(parts=[TextPart(content="合格です")])
 
 
-@pytest.mark.parametrize("respond", [raise_http_error, _answer_in_text])
-async def test_採点に失敗しても止まらず採点できなかったと記録する(
+def _raise_expired_token(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    raise UnauthorizedSSOTokenError
+
+
+@pytest.mark.parametrize("respond", [raise_http_error, _answer_in_text, _raise_expired_token])
+async def test_一部の採点に失敗しても止まらず採点できなかったと記録する(
     respond: Callable[[list[ModelMessage], AgentInfo], ModelResponse],
 ) -> None:
+    succeed = judging_model(lambda _prompt: Grade.PASS).function
+    assert succeed is not None
+
+    def fail_on_key_points(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        is_key_points = "<要点>" in str(messages[0].parts)
+        return (respond if is_key_points else succeed)(messages, info)
+
     judged = await judge_run(
-        run([unanswerable("a")], [result("a", answered())]),
+        run([answerable("a", {1})], [result("a", answered())]),
         judge=JUDGE,
-        model=FunctionModel(respond),
+        model=FunctionModel(fail_on_key_points),
         block_texts={},
     )
 
     assert isinstance(judged.cases[0].correctness, JudgementFailed)
-    assert isinstance(judged.cases[0].faithfulness, JudgementFailed)
+    assert judged.cases[0].faithfulness == Judged(reason="理由", grade=Grade.PASS)
+
+
+async def test_1件も採点できなければ最初の理由を示して止まる() -> None:
+    with pytest.raises(JudgeError, match="429"):
+        await judge_run(
+            run([unanswerable("a")], [result("a", answered())]),
+            judge=JUDGE,
+            model=FunctionModel(raise_http_error),
+            block_texts={},
+        )
 
 
 async def test_使ったトークンには決めた形で返らなかった要求も含める() -> None:

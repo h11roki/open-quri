@@ -15,6 +15,7 @@ from evaluation.run_store import (
     Grade,
     Judge,
     Judged,
+    JudgementFailed,
     Run,
 )
 
@@ -39,7 +40,7 @@ class Label(FrozenModel):
 class Agreement:
     """人の不合格が無ければ fail_recall は None、偶然の一致と区別できなければ kappa は None
 
-    unjudged_count は、ラベルはあるが採点できなかった回答の数。label_count には入れない。
+    unjudged_count は、採点できなかった回答の数。人と食い違ったものとして、ほかの値に数える。
     """
 
     label_count: int
@@ -180,15 +181,19 @@ def _measure_criterion(criterion: str, pairs: Sequence[_Pair]) -> CriterionAgree
 
 def _measure(pairs: Sequence[_Pair]) -> Agreement:
     failed = [
-        (human is Grade.FAIL, judgement.grade is not Grade.PASS)
+        (
+            human is Grade.FAIL,
+            judgement.grade is not Grade.PASS
+            if isinstance(judgement, Judged)
+            else human is Grade.PASS,
+        )
         for _, human, judgement in pairs
-        if isinstance(judgement, Judged)
     ]
     human_fail_count = sum(human for human, _ in failed)
     return Agreement(
         label_count=len(failed),
         human_fail_count=human_fail_count,
-        unjudged_count=len(pairs) - len(failed),
+        unjudged_count=sum(isinstance(judgement, JudgementFailed) for _, _, judgement in pairs),
         fail_recall=sum(human and judge for human, judge in failed) / human_fail_count
         if human_fail_count
         else None,
