@@ -7,7 +7,7 @@
 ## いま動かせるもの
 
 1. **モックモード**: 受講者向け SPA **learning-app** を MSW のモックだけで単体起動。バックエンド・LLM の API キー・認証（Auth0）はいずれも不要
-2. **RAG agent モード**: 単体で動く RAG agent（`apps/demo-api`）に learning-app を接続し、教材のローカル検索つきチャットを体験。必要なのは各自の OpenAI API キー、または Gemini API キー（Google AI Studio の無料枠でよい）のどちらか 1 つのみ
+2. **RAG agent モード**: 単体で動く RAG agent（`apps/demo-api`）に learning-app を接続し、教材のローカル検索つきチャットを体験。必要なのは各自の OpenAI API キー、Gemini API キー（Google AI Studio の無料枠でよい）、Amazon Bedrock を使える AWS のプロファイルのどれか 1 つのみ
 
 ```
 apps/
@@ -31,7 +31,7 @@ packages/
 
 - Node.js 24（`.nvmrc` 参照）
 - pnpm 10（`packageManager` でピン留め済み）
-- （demo-api モードのみ）[uv](https://docs.astral.sh/uv/) 0.12.10 以降と、OpenAI API キーか Gemini API キーのどちらか
+- （demo-api モードのみ）[uv](https://docs.astral.sh/uv/) 0.12.10 以降と、OpenAI API キー、Gemini API キー、Amazon Bedrock を使える AWS のプロファイルのどれか
 
 ## 起動
 
@@ -40,7 +40,7 @@ pnpm install
 pnpm dev            # http://localhost:5173
 ```
 
-`pnpm dev` は demo-api の前提（uv / `LLM_PROVIDER` に対応する API キー / ANSWER_AGENT_MODEL_NAME / 教材索引）が揃っていれば **demo-api + learning-app を同時起動**し、揃っていなければ案内を表示して **MSW モックモード**で起動します。設定は demo-api 自身の設定の読み込みで確かめるので、`apps/demo-api/.env` はサーバと同じ書き方（行末コメントなど）で読まれます。モックモードを明示するには `pnpm dev:mock` を使います。
+`pnpm dev` は demo-api の前提（uv / `LLM_PROVIDER` に対応する API キー（`bedrock` なら不要） / ANSWER_AGENT_MODEL_NAME / 教材索引）が揃っていれば **demo-api + learning-app を同時起動**し、揃っていなければ案内を表示して **MSW モックモード**で起動します。設定は demo-api 自身の設定の読み込みで確かめるので、`apps/demo-api/.env` はサーバと同じ書き方（行末コメントなど）で読まれます。モックモードを明示するには `pnpm dev:mock` を使います。
 
 demo-api モードのセットアップ（環境変数・教材索引の作り方・教材の差し替え）は [`apps/demo-api/README.md`](apps/demo-api/README.md) を参照してください。
 
@@ -60,6 +60,11 @@ ANSWER_AGENT_MODEL_NAME=gemini-3.5-flash-lite
 1 つの質問で Gemini を複数回呼ぶため、無料枠の 1 分あたりの上限にすぐ達します。チャットに
 「AIの応答を生成できませんでした。しばらくしてからもう一度お試しください。」と出たら、1 分ほど待ってから送り直してください。
 索引の作り方と、上限に達したときの詳しい対処は [`apps/demo-api/README.md` の「Gemini（無料枠）で動かす」](apps/demo-api/README.md#gemini無料枠で動かす)を参照してください。
+
+### Amazon Bedrock で動かす
+
+AWS のアカウントだけでも demo-api モードを動かせます。手順、料金、Nova の既知の制限は
+[`apps/demo-api/README.md` の「Amazon Bedrock で動かす」](apps/demo-api/README.md#amazon-bedrock-で動かす)を参照してください。
 
 > [!NOTE]
 > 教材は同梱していません。`apps/demo-api/README.md` の手順で索引（`index.sqlite`）を生成するか、
