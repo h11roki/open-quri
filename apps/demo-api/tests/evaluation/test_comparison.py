@@ -82,6 +82,11 @@ def test_どれか1回でも値が無い質問は比べずに外し失敗の件�
     assert comparison.after.failed_question_count == 0
 
 
+def _questions(*times: float | None, count: int = 30) -> dict[str, float | None]:
+    """count 件の質問に、times の秒数を順に繰り返して割り当てる"""
+    return {f"q{index}": times[index % len(times)] for index in range(count)}
+
+
 def _before(*times_by_run: dict[str, float | None]) -> list[Run]:
     return [_timed_run(position * 2, times) for position, times in enumerate(times_by_run)]
 
@@ -93,18 +98,18 @@ def _after(*times_by_run: dict[str, float | None]) -> list[Run]:
 @pytest.mark.parametrize(
     ("after_times", "verdict"),
     [
-        pytest.param({"a": 4.0, "b": 4.0}, Verdict.IMPROVED, id="短くなった"),
-        pytest.param({"a": 6.0, "b": 6.0}, Verdict.WORSENED, id="長くなった"),
-        pytest.param({"a": 5.0, "b": 5.0}, Verdict.NO_EVIDENCE, id="変わらない"),
-        pytest.param({"a": 2.0, "b": 6.0}, Verdict.NO_EVIDENCE, id="短くなったが区間が0をまたぐ"),
-        pytest.param({"a": 8.0, "b": 4.0}, Verdict.NO_EVIDENCE, id="長くなったが区間が0をまたぐ"),
+        pytest.param((4.0,), Verdict.IMPROVED, id="短くなった"),
+        pytest.param((6.0,), Verdict.WORSENED, id="長くなった"),
+        pytest.param((5.0,), Verdict.NO_EVIDENCE, id="変わらない"),
+        pytest.param((1.0, 8.0), Verdict.NO_EVIDENCE, id="短くなったが区間が0をまたぐ"),
+        pytest.param((9.0, 2.0), Verdict.NO_EVIDENCE, id="長くなったが区間が0をまたぐ"),
     ],
 )
 def test_主指標は区間が0をまたがなければ改善か悪化と判定する(
-    after_times: dict[str, float | None], verdict: Verdict
+    after_times: tuple[float, ...], verdict: Verdict
 ) -> None:
     comparison = compare_runs(
-        before=_before(*[{"a": 5.0, "b": 5.0}] * 3), after=_after(*[after_times] * 3)
+        before=_before(*[_questions(5.0)] * 3), after=_after(*[_questions(*after_times)] * 3)
     )
 
     assert _metric(comparison).verdict is verdict
@@ -121,8 +126,8 @@ def test_時間の差が同じ設定の回どうしの差を超えなければ�
     before_times: tuple[float, ...], after_times: tuple[float, ...]
 ) -> None:
     comparison = compare_runs(
-        before=_before(*({"a": time, "b": time} for time in before_times)),
-        after=_after(*({"a": time, "b": time} for time in after_times)),
+        before=_before(*(_questions(time) for time in before_times)),
+        after=_after(*(_questions(time) for time in after_times)),
     )
 
     metric = _metric(comparison)
@@ -133,21 +138,38 @@ def test_時間の差が同じ設定の回どうしの差を超えなければ�
 
 def test_回どうしの差は前後で比べた質問だけで測る() -> None:
     comparison = compare_runs(
-        before=_before(*({"a": 5.0, "b": 5.0, "c": time} for time in (5.0, 20.0, 5.0))),
-        after=_after(*[{"a": 3.0, "b": 3.0, "c": None}] * 3),
+        before=_before(*(_questions(5.0) | {"失敗": time} for time in (5.0, 100.0, 5.0))),
+        after=_after(*[_questions(3.0) | {"失敗": None}] * 3),
     )
 
     assert _metric(comparison).verdict is Verdict.IMPROVED
 
 
-def test_一部の回で失敗した質問を除いて1件しか残らなければ主指標を判定しない() -> None:
+@pytest.mark.parametrize(
+    ("question_count", "compared_count", "is_judged"),
+    [
+        pytest.param(40, 36, True, id="ちょうど9割"),
+        pytest.param(40, 35, False, id="9割に満たない"),
+        pytest.param(30, 30, True, id="ちょうど30件"),
+        pytest.param(30, 29, False, id="9割以上でも30件に満たない"),
+    ],
+)
+def test_比べた質問が評価セットの9割かつ30件に満たなければ主指標を判定しない(
+    question_count: int, compared_count: int, is_judged: bool
+) -> None:
+    all_answered = _questions(5.0, count=question_count)
+    some_failed = all_answered | dict.fromkeys(list(all_answered)[compared_count:])
+
     comparison = compare_runs(
-        before=_before({"a": 5.0, "b": 5.0}, {"a": 5.0, "b": None}, {"a": 5.0, "b": None}),
-        after=_after(*[{"a": 1.0, "b": 1.0}] * 3),
+        before=_before(all_answered, some_failed, all_answered),
+        after=_after(*[_questions(1.0, count=question_count)] * 3),
     )
 
-    assert _metric(comparison).verdict is Verdict.UNDECIDABLE
-    assert _metric(comparison, "1 質問あたりの費用").verdict is Verdict.UNDECIDABLE
+    time, cost = _metric(comparison), _metric(comparison, "1 質問あたりの費用")
+    assert time.paired is not None
+    assert time.paired.question_count == compared_count
+    assert time.verdict is (Verdict.IMPROVED if is_judged else Verdict.UNDECIDABLE)
+    assert cost.verdict is (Verdict.NO_EVIDENCE if is_judged else Verdict.UNDECIDABLE)
 
 
 @pytest.mark.parametrize(("before_count", "after_count"), [(2, 3), (3, 2)])
@@ -155,8 +177,8 @@ def test_前後のどちらかが3回に満たなければ主指標を判定し�
     before_count: int, after_count: int
 ) -> None:
     comparison = compare_runs(
-        before=_before(*[{"a": 5.0, "b": 5.0}] * before_count),
-        after=_after(*[{"a": 1.0, "b": 1.0}] * after_count),
+        before=_before(*[_questions(5.0)] * before_count),
+        after=_after(*[_questions(1.0)] * after_count),
     )
 
     assert _metric(comparison).verdict is Verdict.UNDECIDABLE

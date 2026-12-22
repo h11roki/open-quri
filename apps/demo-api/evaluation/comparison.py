@@ -11,6 +11,8 @@ from evaluation.metrics import Metric, RunScore, Unit, score_run
 from evaluation.run_store import Answered, Run, RunManifest
 
 _REQUIRED_RUN_COUNT = 3
+_REQUIRED_QUESTION_COUNT = 30
+_REQUIRED_QUESTION_PERCENT = 90
 _RESAMPLE_COUNT = 10_000
 _RANDOM_SEED = 0
 
@@ -93,9 +95,10 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
     citable = frozenset.intersection(*(run.manifest.citable_evidence for run in (*before, *after)))
     before_scores = [_score_with_citable(run, citable) for run in before]
     after_scores = [_score_with_citable(run, citable) for run in after]
+    question_count = len(before[0].cases)
     results_by_question = zip(*(run.results for run in (*before, *after)), strict=True)
     return RunsComparison(
-        question_count=len(before[0].cases),
+        question_count=question_count,
         always_answered_question_count=sum(
             all(isinstance(result.chat, Answered) for result in results)
             for results in results_by_question
@@ -103,7 +106,7 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
         metrics=tuple(
-            _compare_metric(before_metrics, after_metrics)
+            _compare_metric(before_metrics, after_metrics, question_count)
             for before_metrics, after_metrics in zip(
                 zip(*(score.metrics for score in before_scores), strict=True),
                 zip(*(score.metrics for score in after_scores), strict=True),
@@ -161,14 +164,18 @@ def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
     )
 
 
-def _compare_metric(before: Sequence[Metric], after: Sequence[Metric]) -> MetricComparison:
+def _compare_metric(
+    before: Sequence[Metric], after: Sequence[Metric], question_count: int
+) -> MetricComparison:
     paired = _pair(before, after)
     metric = before[0]
     return MetricComparison(
         label=metric.label,
         unit=metric.unit,
         paired=paired,
-        verdict=_judge(paired, metric.unit) if metric.is_primary else Verdict.NOT_JUDGED,
+        verdict=(
+            _judge(paired, metric.unit, question_count) if metric.is_primary else Verdict.NOT_JUDGED
+        ),
     )
 
 
@@ -199,12 +206,16 @@ def _run_means(metrics: Sequence[Metric], case_ids: Sequence[str]) -> tuple[floa
     )
 
 
-def _judge(paired: PairedMeans | None, unit: Unit) -> Verdict:
-    """主指標はどれも小さいほど良い"""
+def _judge(paired: PairedMeans | None, unit: Unit, question_count: int) -> Verdict:
+    """主指標はどれも小さいほど良い。question_count は評価セットの件数"""
     if paired is None or paired.interval is None:
         return Verdict.UNDECIDABLE
     sides = (paired.before_run_means, paired.after_run_means)
     if min(map(len, sides)) < _REQUIRED_RUN_COUNT:
+        return Verdict.UNDECIDABLE
+    if paired.question_count < _REQUIRED_QUESTION_COUNT:
+        return Verdict.UNDECIDABLE
+    if paired.question_count * 100 < question_count * _REQUIRED_QUESTION_PERCENT:
         return Verdict.UNDECIDABLE
     if unit is Unit.SECONDS:
         largest_gap_between_runs = max(max(means) - min(means) for means in sides)
