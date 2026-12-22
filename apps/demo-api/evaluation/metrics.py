@@ -28,11 +28,15 @@ class Unit(Enum):
 
 @dataclass(frozen=True)
 class Metric:
-    """1 つの指標の、質問 ID ごとの値。指標が当てはまらない質問は values に入れない"""
+    """1 つの指標の、質問 ID ごとの値。指標が当てはまらない質問は values に入れない。
+
+    is_primary は、改善したと主張する指標（ADR 0002 の主指標）だけに付ける。
+    """
 
     label: str
     unit: Unit
     values: dict[str, float]
+    is_primary: bool = False
 
 
 @dataclass(frozen=True)
@@ -165,7 +169,11 @@ def _time_metrics(results: Sequence[CaseResult]) -> Iterator[Metric]:
         results, "画面の最初の文字まで", Unit.SECONDS, lambda chat: chat.first_text_s
     )
     yield _answered_metric(
-        results, "回答の最初の文字まで", Unit.SECONDS, lambda chat: chat.first_answer_text_s
+        results,
+        "回答の最初の文字まで",
+        Unit.SECONDS,
+        lambda chat: chat.first_answer_text_s,
+        is_primary=True,
     )
     yield _answered_metric(results, "完了まで", Unit.SECONDS, lambda chat: chat.completed_s)
 
@@ -178,7 +186,7 @@ def _cost_metrics(results: Sequence[CaseResult], *, model_name: str) -> Iterator
     yield _answered_metric(results, "出力トークン", Unit.COUNT, lambda chat: chat.output_tokens)
     price = MODEL_PRICES.get(model_name)
     if price is None:
-        yield Metric("1 質問あたりの費用", Unit.USD, {})
+        yield Metric("1 質問あたりの費用", Unit.USD, {}, is_primary=True)
         return
     yield _answered_metric(
         results,
@@ -187,11 +195,17 @@ def _cost_metrics(results: Sequence[CaseResult], *, model_name: str) -> Iterator
         lambda chat: price.cost_usd(
             input_tokens=chat.input_tokens, output_tokens=chat.output_tokens
         ),
+        is_primary=True,
     )
 
 
 def _answered_metric(
-    results: Iterable[CaseResult], label: str, unit: Unit, value_of: Callable[[Answered], float]
+    results: Iterable[CaseResult],
+    label: str,
+    unit: Unit,
+    value_of: Callable[[Answered], float],
+    *,
+    is_primary: bool = False,
 ) -> Metric:
     return Metric(
         label,
@@ -201,4 +215,5 @@ def _answered_metric(
             for result in results
             if isinstance(result.chat, Answered)
         },
+        is_primary,
     )
