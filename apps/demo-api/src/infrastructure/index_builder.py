@@ -23,7 +23,7 @@ import tiktoken
 from src.infrastructure.chunking import chunk_text
 from src.infrastructure.embeddings import Embedder
 from src.infrastructure.index_db import create_index_schema
-from src.infrastructure.retrieval.sqlite_retriever import _embedding_to_blob
+from src.infrastructure.retrieval.sqlite_retriever import embedding_to_blob
 
 _UUID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "open-quri/index")
 _TEXT_SUFFIXES = {".txt", ".md"}
@@ -238,7 +238,7 @@ async def build_index(
                     conn.execute(
                         "INSERT INTO chunks (block_id, chunk_idx, chunk_text, embedding) "
                         "VALUES (?, ?, ?, ?)",
-                        (block_id, chunk_idx, chunk_text_, _embedding_to_blob(embedding)),
+                        (block_id, chunk_idx, chunk_text_, embedding_to_blob(embedding)),
                     )
                     chunk_count += 1
 

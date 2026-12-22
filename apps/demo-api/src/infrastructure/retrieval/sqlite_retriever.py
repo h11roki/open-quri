@@ -53,7 +53,7 @@ def _escape_like(token: str) -> str:
     return token
 
 
-def _embedding_to_blob(embedding: list[float]) -> bytes:
+def embedding_to_blob(embedding: list[float]) -> bytes:
     """埋め込みベクトルを float32 リトルエンディアン BLOB に変換する"""
     return array("f", embedding).tobytes()
 
