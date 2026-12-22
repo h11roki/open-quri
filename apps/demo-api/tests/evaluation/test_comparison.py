@@ -369,7 +369,7 @@ def test_採点していない実行どうしの比較には品質の判定が�
                 1,
                 wrong_count=0,
                 question_count=1,
-                judge=JUDGE.model_copy(update={"instructions_sha256": "other"}),
+                judge=JUDGE.model_copy(update={"prompt_sha256": "other"}),
             ),
             id="指示文が違う",
         ),

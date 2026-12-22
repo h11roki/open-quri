@@ -104,7 +104,7 @@ def test_採点した実行は採点器と採点の費用と要確認の件数�
 
     table = format_run_table(target, score_run(target))
 
-    assert "採点: bedrock:us.amazon.nova-micro-v1:0（指示文の版 instructions）" in table
+    assert "採点: bedrock:us.amazon.nova-micro-v1:0（採点の指示の版 0123456789ab）" in table
     assert "採点の費用: $0.03500000" in table
     assert "| 正答率 | 50.0% |" in table
     assert "| 要確認の採点（不合格に数えた） | 1 件 |" in table

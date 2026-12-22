@@ -113,9 +113,60 @@ def test_1件も採点できなければ前の採点を残して理由を出す(
         ),
     )
 
+    error = capsys.readouterr().err
     assert exit_code == 1
-    assert "429" in capsys.readouterr().err
+    assert "429" in error
+    assert str(run_dir) in error
     assert load_run(run_dir).judgement == before
+
+
+def test_1件も採点できなくても測った結果の表は出す(
+    cases_path: Path,
+    eval_settings: AgentSettings,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_code = main(
+        ["run", "--cases", str(cases_path), "--output-dir", str(tmp_path / "run"), *JUDGE_ARGS],
+        settings=eval_settings,
+        llm_provider=FakeLlmProvider(make_searching_model()),
+        judge_llm_provider=FakeLlmProvider(
+            FunctionModel(raise_http_error, model_name=JUDGE_MODEL_NAME)
+        ),
+    )
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "採点: なし" in output
+    assert "| 失敗した質問 | 0 件 |" in output
+
+
+def test_1つの実行を採点できなくても残りの実行を採点する(
+    run_dir: Path, cases_path: Path, eval_settings: AgentSettings, tmp_path: Path
+) -> None:
+    second = tmp_path / "second"
+    main(
+        ["run", "--cases", str(cases_path), "--output-dir", str(second)],
+        settings=eval_settings,
+        llm_provider=FakeLlmProvider(make_searching_model()),
+    )
+    prompts: list[str] = []
+
+    def fail_for_first_run(prompt: str) -> Grade:
+        prompts.append(prompt)
+        if len(prompts) <= 4:
+            raise ConnectionError
+        return Grade.PASS
+
+    exit_code = main(
+        ["judge", str(run_dir), str(second), *JUDGE_ARGS],
+        settings=eval_settings,
+        judge_llm_provider=_judge_provider(fail_for_first_run),
+    )
+
+    assert exit_code == 1
+    assert load_run(run_dir).judgement is None
+    assert load_run(second).judgement is not None
 
 
 def test_壊れた採点は採点し直せる(run_dir: Path, eval_settings: AgentSettings) -> None:

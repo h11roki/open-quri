@@ -21,6 +21,7 @@ _MANIFEST_FILE = "manifest.json"
 _CASES_FILE = "cases.jsonl"
 _RESULTS_FILE = "results.jsonl"
 _JUDGEMENT_FILE = "judgement.json"
+_PREVIOUS_JUDGEMENT_FILE = "judgement.previous.json"
 
 
 class RunStoreError(Exception):
@@ -110,11 +111,14 @@ class CaseResult(FrozenModel):
 
 
 class Judge(FrozenModel):
-    """採点器。どれか 1 つでも違えば、採点の結果は比べられない"""
+    """採点器。どれか 1 つでも違えば、採点の結果は比べられない
+
+    prompt_sha256 は、モデルに渡す指示、材料の形、答えの形のハッシュ。
+    """
 
     provider: str
     model_name: str
-    instructions_sha256: str
+    prompt_sha256: str
 
 
 class Grade(StrEnum):
@@ -130,7 +134,7 @@ class Judged(FrozenModel):
 
 
 class JudgementFailed(FrozenModel):
-    """採点の API が失敗したか、決めた形で返らなかった"""
+    """採点の途中で例外が出た。API の失敗、認証の期限切れ、決めた形で返らない答えなど"""
 
     type: Literal["failed"] = "failed"
     reason: str
@@ -186,10 +190,13 @@ def append_result(run_dir: Path, result: CaseResult) -> None:
 
 
 def save_judgement(run_dir: Path, judgement: RunJudgement) -> None:
-    """採点を保存する。前の採点は、書き終えてから置き換える"""
+    """採点を保存する。前の採点は 1 つだけ別のファイルに残す"""
     written = run_dir / f"{_JUDGEMENT_FILE}.tmp"
     written.write_text(judgement.model_dump_json(indent=2), encoding="utf-8")
-    written.replace(run_dir / _JUDGEMENT_FILE)
+    current = run_dir / _JUDGEMENT_FILE
+    if current.exists():
+        current.replace(run_dir / _PREVIOUS_JUDGEMENT_FILE)
+    written.replace(current)
 
 
 def load_run(run_dir: Path) -> Run:

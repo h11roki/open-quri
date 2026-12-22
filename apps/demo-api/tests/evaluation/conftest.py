@@ -240,7 +240,7 @@ def manifest(**overrides: object) -> RunManifest:
     return RunManifest(**(fields | overrides))
 
 
-JUDGE = Judge(provider="bedrock", model_name=JUDGE_MODEL_NAME, instructions_sha256="instructions")
+JUDGE = Judge(provider="bedrock", model_name=JUDGE_MODEL_NAME, prompt_sha256="0123456789abcdef")
 
 
 def judgement(

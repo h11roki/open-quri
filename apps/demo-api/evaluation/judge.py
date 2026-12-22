@@ -3,7 +3,7 @@
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -11,7 +11,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models import Model
 from pydantic_ai.usage import RunUsage
 
-from evaluation.cases import Answerable, EvalCase
+from evaluation.cases import Answerable
 from evaluation.run_store import (
     Answered,
     CaseJudgement,
@@ -66,19 +66,22 @@ class _Answer(BaseModel):
 
 
 def identify_judge(*, provider: str, model_name: str) -> Judge:
-    instructions = "\n".join(
+    prompt = "\n".join(
         (
             _KEY_POINTS_INSTRUCTIONS,
             _NO_ANSWER_INSTRUCTIONS,
             _FAITHFULNESS_INSTRUCTIONS,
-            _NO_MATERIALS,
+            _correctness_material("質問", "回答", key_points=("要点",)),
+            _correctness_material("質問", "回答", key_points=()),
+            _faithfulness_material("質問", "回答", block_texts=[_block_text("題名", "本文")]),
+            _faithfulness_material("質問", "回答", block_texts=[]),
             json.dumps(_Answer.model_json_schema(), sort_keys=True),
         )
     )
     return Judge(
         provider=provider,
         model_name=model_name,
-        instructions_sha256=hashlib.sha256(instructions.encode()).hexdigest(),
+        prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
     )
 
 
@@ -89,7 +92,7 @@ def read_searched_blocks(run: Run, index_conn: sqlite3.Connection) -> dict[UUID,
         JudgeError: ブロックが教材索引に無い
     """
     texts = {
-        UUID(row["id"]): f"[{row['title']}]\n{row['content']}"
+        UUID(row["id"]): _block_text(row["title"], row["content"])
         for row in index_conn.execute(
             "SELECT b.id, b.content, m.title FROM blocks b JOIN materials m ON m.id = b.material_id"
         )
@@ -117,21 +120,35 @@ async def judge_run(
     key_points = Agent(model, output_type=_Answer, instructions=_KEY_POINTS_INSTRUCTIONS)
     no_answer = Agent(model, output_type=_Answer, instructions=_NO_ANSWER_INSTRUCTIONS)
     faithfulness = Agent(model, output_type=_Answer, instructions=_FAITHFULNESS_INSTRUCTIONS)
-    cases = [
-        CaseJudgement(
-            case_id=case.id,
-            correctness=await _judge(
-                key_points if isinstance(case.expectation, Answerable) else no_answer,
-                _correctness_material(case, result.chat),
-                usage,
-            ),
-            faithfulness=await _judge(
-                faithfulness, _faithfulness_material(case, result.chat, block_texts), usage
-            ),
+    cases = []
+    for case, result in zip(run.cases, run.results, strict=True):
+        if not isinstance(result.chat, Answered):
+            continue
+        answer = result.chat.answer
+        if isinstance(case.expectation, Answerable):
+            correctness_agent, expected = key_points, case.expectation.key_points
+        else:
+            correctness_agent, expected = no_answer, ()
+        searched = dict.fromkeys(result.chat.searched_block_ids)
+        cases.append(
+            CaseJudgement(
+                case_id=case.id,
+                correctness=await _judge(
+                    correctness_agent,
+                    _correctness_material(case.question, answer, key_points=expected),
+                    usage,
+                ),
+                faithfulness=await _judge(
+                    faithfulness,
+                    _faithfulness_material(
+                        case.question,
+                        answer,
+                        block_texts=[block_texts[block_id] for block_id in searched],
+                    ),
+                    usage,
+                ),
+            )
         )
-        for case, result in zip(run.cases, run.results, strict=True)
-        if isinstance(result.chat, Answered)
-    ]
     failures = [
         criterion
         for case in cases
@@ -162,18 +179,21 @@ async def _judge(
     return Judged(reason=answer.reason, grade=answer.grade)
 
 
-def _correctness_material(case: EvalCase, chat: Answered) -> str:
-    materials = [_tagged("質問", case.question), _tagged("回答", chat.answer)]
-    if isinstance(case.expectation, Answerable):
-        key_points = "\n".join(f"- {point}" for point in case.expectation.key_points)
-        materials.insert(1, _tagged("要点", key_points))
+def _correctness_material(question: str, answer: str, *, key_points: Sequence[str]) -> str:
+    """key_points が空なら、教材に答えが無い質問"""
+    materials = [_tagged("質問", question), _tagged("回答", answer)]
+    if key_points:
+        materials.insert(1, _tagged("要点", "\n".join(f"- {point}" for point in key_points)))
     return "\n\n".join(materials)
 
 
-def _faithfulness_material(case: EvalCase, chat: Answered, block_texts: Mapping[UUID, str]) -> str:
-    texts = [block_texts[block_id] for block_id in dict.fromkeys(chat.searched_block_ids)]
-    materials = _tagged("教材", "\n\n".join(texts)) if texts else _NO_MATERIALS
-    return "\n\n".join((_tagged("質問", case.question), materials, _tagged("回答", chat.answer)))
+def _faithfulness_material(question: str, answer: str, *, block_texts: Sequence[str]) -> str:
+    materials = _tagged("教材", "\n\n".join(block_texts)) if block_texts else _NO_MATERIALS
+    return "\n\n".join((_tagged("質問", question), materials, _tagged("回答", answer)))
+
+
+def _block_text(title: str, content: str) -> str:
+    return f"[{title}]\n{content}"
 
 
 def _tagged(tag: str, text: str) -> str:

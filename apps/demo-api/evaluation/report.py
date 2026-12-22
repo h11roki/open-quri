@@ -129,7 +129,7 @@ def _quality_lines(comparison: RunsComparison) -> list[str]:
 def _format_judge(judge: Judge) -> str:
     return (
         f"採点: {judge.provider}:{judge.model_name}"
-        f"（指示文の版 {judge.instructions_sha256[:_VERSION_LENGTH]}）"
+        f"（採点の指示の版 {judge.prompt_sha256[:_VERSION_LENGTH]}）"
     )
 
 

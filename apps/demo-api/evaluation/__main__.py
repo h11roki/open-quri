@@ -116,7 +116,7 @@ def main(
                 settings = settings or _load_settings()
                 return _judge(
                     args.run_dirs,
-                    _create_judge_model(args.judge, settings, judge_llm_provider),
+                    _prepare_judge(args.judge, settings, judge_llm_provider),
                     index_path=Path(settings.index_db_path),
                 )
             case _:
@@ -126,7 +126,7 @@ def main(
                     args.output_dir or _RUNS_DIR / f"{datetime.now():%Y%m%d-%H%M%S}",
                     settings=settings,
                     llm_provider=llm_provider or _create_chat_provider(settings),
-                    judge=_create_judge_model(args.judge, settings, judge_llm_provider)
+                    ready_judge=_prepare_judge(args.judge, settings, judge_llm_provider)
                     if args.judge
                     else None,
                 )
@@ -150,7 +150,7 @@ class SettingsError(Exception):
 
 
 @dataclass(frozen=True)
-class _JudgeWithModel:
+class _ReadyJudge:
     """採点器と、それを呼ぶモデル"""
 
     identity: Judge
@@ -181,16 +181,16 @@ def _create_chat_provider(settings: AgentSettings) -> LlmProvider:
         raise SettingsError(str(e)) from e
 
 
-def _create_judge_model(
+def _prepare_judge(
     judge: Judge, settings: AgentSettings, llm_provider: LlmProvider | None
-) -> _JudgeWithModel:
+) -> _ReadyJudge:
     try:
         llm_provider = llm_provider or create_llm_provider(
             settings.model_copy(update={"llm_provider": judge.provider})
         )
     except RuntimeError as e:
         raise SettingsError(str(e)) from e
-    return _JudgeWithModel(identity=judge, model=llm_provider.create_chat_model(judge.model_name))
+    return _ReadyJudge(identity=judge, model=llm_provider.create_chat_model(judge.model_name))
 
 
 def _run(
@@ -199,7 +199,7 @@ def _run(
     *,
     settings: AgentSettings,
     llm_provider: LlmProvider,
-    judge: _JudgeWithModel | None,
+    ready_judge: _ReadyJudge | None,
 ) -> int:
     cases = load_cases(cases_path)
     index_path = Path(settings.index_db_path)
@@ -239,12 +239,12 @@ def _run(
         )
     finally:
         index_conn.close()
-    if judge:
-        return _judge([run_dir], judge, index_path=index_path)
+    if ready_judge:
+        return _judge([run_dir], ready_judge, index_path=index_path)
     return _report(run_dir)
 
 
-def _judge(run_dirs: list[Path], judge: _JudgeWithModel, *, index_path: Path) -> int:
+def _judge(run_dirs: list[Path], ready_judge: _ReadyJudge, *, index_path: Path) -> int:
     """全部の実行を採点できると確かめてから、採点して表を出す"""
     runs = {run_dir: load_measured_run(run_dir) for run_dir in run_dirs}
     index_conn = connect_index(index_path)
@@ -259,16 +259,27 @@ def _judge(run_dirs: list[Path], judge: _JudgeWithModel, *, index_path: Path) ->
     finally:
         index_conn.close()
 
+    unjudged: list[Path] = []
+
     async def judge_all() -> None:
         for run_dir, run in runs.items():
             print(f"採点しています: {run_dir}", file=sys.stderr)
-            judgement = await judge_run(
-                run, judge=judge.identity, model=judge.model, block_texts=block_texts[run_dir]
-            )
+            try:
+                judgement = await judge_run(
+                    run,
+                    judge=ready_judge.identity,
+                    model=ready_judge.model,
+                    block_texts=block_texts[run_dir],
+                )
+            except JudgeError as e:
+                print(f"エラー: {run_dir}: {e}", file=sys.stderr)
+                unjudged.append(run_dir)
+                continue
             save_judgement(run_dir, judgement)
 
     asyncio.run(judge_all())
-    return max(_report(run_dir) for run_dir in runs)
+    exit_code = max(_report(run_dir) for run_dir in runs)
+    return 1 if unjudged else exit_code
 
 
 def _report(run_dir: Path) -> int:

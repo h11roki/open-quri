@@ -9,7 +9,8 @@ from botocore.exceptions import UnauthorizedSSOTokenError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from evaluation.judge import JudgeError, judge_run, read_searched_blocks
+from evaluation import judge as judge_module
+from evaluation.judge import JudgeError, identify_judge, judge_run, read_searched_blocks
 from evaluation.run_store import Answered, CaseResult, Failed, Grade, Judged, JudgementFailed
 from tests.conftest import NN_TEXT, PROB_TEXT
 from tests.evaluation.conftest import (
@@ -190,3 +191,15 @@ def test_検索で返ったブロックが索引に無ければ採点しない(i
         read_searched_blocks(
             run([unanswerable("a")], [result("a", answered(searches=[[1]]))]), index_conn
         )
+
+
+@pytest.mark.parametrize("changed", ["_tagged", "_block_text"])
+def test_モデルに渡す材料の形が変われば別の採点器とみなす(
+    changed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = identify_judge(provider="bedrock", model_name="model")
+    assert identify_judge(provider="bedrock", model_name="model") == before
+
+    monkeypatch.setattr(judge_module, changed, lambda label, text: f"{label}: {text}")
+
+    assert identify_judge(provider="bedrock", model_name="model") != before
