@@ -12,10 +12,12 @@ from evaluation.gate_record import (
     RegressionCaseRecord,
     RegressionRecord,
     RegressionRule,
+    find_correctness_metric,
 )
+from evaluation.record import AgreementRecord
 from evaluation.regression import measure_regression, record_regression
-from evaluation.run_store import Answered, Failed, Grade
-from tests.evaluation.conftest import answerable, answered
+from evaluation.run_store import Answered, Failed, Grade, Run
+from tests.evaluation.conftest import answerable, answered, block
 from tests.evaluation.gate_builders import (
     AGREEMENT,
     CASES,
@@ -23,12 +25,15 @@ from tests.evaluation.gate_builders import (
     JUDGE,
     POLICY,
     REGRESSION_IDS,
+    UNLABELED_AGREEMENT,
+    WEAK_AGREEMENT,
     full_runs,
     make_record,
     make_run,
     passing_record,
     regression_record,
     regression_runs,
+    with_agreement,
 )
 
 
@@ -81,6 +86,25 @@ def test_ルールを破った回を_正答が合格でも不合格にする(
     assert measured[case_id].failed_count == 3
     assert measured[case_id].broken_rules[RegressionRule(broken)] == 3
     assert all(one.passed_count == 3 for key, one in measured.items() if key != case_id)
+
+
+@pytest.mark.parametrize(
+    ("chat", "broken"),
+    [
+        (answered(searches=[[1]], cited=[1]), [RegressionRule.EVIDENCE_FOUND]),
+        (answered(searches=[[1, 2]], cited=[1]), []),
+    ],
+    ids=["検索には全部要る", "出典は一部でよい"],
+)
+def test_根拠が2組ある質問では_検索に全部_出典に1つ以上を求める(
+    chat: Answered, broken: list[RegressionRule]
+) -> None:
+    citable = frozenset({block(1), block(2)})
+    runs = [make_run([answerable("a0", {1}, {2})], 0, chats={"a0": chat}, citable_evidence=citable)]
+
+    (measured,) = measure_regression(runs)
+
+    assert list(measured.broken_rules) == broken
 
 
 def test_出典に出せる正解が無い質問では出典のルールを当てない() -> None:
@@ -178,6 +202,16 @@ def test_正答率が悪化したら止める() -> None:
     stops = _stops(record)
 
     assert "正答率が悪化した: 100.0% → 80.0%" in stops
+
+
+def test_わずかでも_区間が0より下なら悪化で止める() -> None:
+    record = make_record(after=full_runs(10, wrong_ids=["a2", "a3", "a4", "a5"]))
+
+    assert record.full_set
+    metric = find_correctness_metric(record.full_set.comparison)
+    assert metric and metric.interval
+    assert -0.05 < metric.interval.upper < 0
+    assert "正答率が悪化した" in _stops(record)
 
 
 def test_保ったと示せないだけなら注意を出して通す() -> None:
@@ -296,7 +330,14 @@ def test_違う採点器の一致の記録では_採点器を確かめたこと�
         update={"judge": JUDGE.model_copy(update={"prompt_sha256": "other"})}
     )
 
-    assert "採点器が未確認" in _cautions(make_record(agreement=other))
+    assert "採点器が未確認" in _cautions(with_agreement(passing_record(), other))
+
+
+@pytest.mark.parametrize(
+    "agreement", [WEAK_AGREEMENT, UNLABELED_AGREEMENT], ids=["基準に届かない", "ラベルが無い"]
+)
+def test_使えない一致の記録では_採点器を確かめたことにしない(agreement: AgreementRecord) -> None:
+    assert "採点器が未確認" in _cautions(with_agreement(passing_record(), agreement))
 
 
 def test_調整用と違う評価セットで測った記録を止める() -> None:
@@ -317,6 +358,18 @@ def test_段階1と段階2の条件が違えば止める(overrides: dict) -> Non
     regression = [make_run(cases, 100 + position, **overrides) for position in range(3)]
 
     assert "段階 1 と 2 で測った条件が違う" in _stops(make_record(regression=regression))
+
+
+def test_段階1と段階2の採点器が違えば止める() -> None:
+    record = passing_record()
+    other = JUDGE.model_copy(update={"model_name": "other"})
+    regression = record.regression.model_copy(
+        update={"side": record.regression.side.model_copy(update={"judge": other})}
+    )
+
+    assert "段階 1 と 2 で測った条件が違う" in _stops(
+        record.model_copy(update={"regression": regression})
+    )
 
 
 def test_段階1と段階2のコードが違えば止める() -> None:
@@ -345,6 +398,35 @@ def test_未コミットの変更がある実行の記録を止める() -> None:
     ]
 
     assert "未コミットの変更がある実行" in _stops(make_record(regression=dirty))
+
+
+def _with_other_commit(run: Run) -> Run:
+    return replace(run, manifest=run.manifest.model_copy(update={"git_commit": "other"}))
+
+
+def _with_other_judge(run: Run) -> Run:
+    other = JUDGE.model_copy(update={"model_name": "other"})
+    assert run.judgement
+    return replace(run, judgement=run.judgement.model_copy(update={"judge": other}))
+
+
+def _with_other_cases(run: Run) -> Run:
+    first, *others = run.cases
+    return replace(run, cases=(first.model_copy(update={"question": "別の質問"}), *others))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_with_other_commit, _with_other_judge, _with_other_cases],
+    ids=["コミット", "採点器", "質問"],
+)
+def test_測ったものが違う退行ケースの実行を_1つの記録に混ぜない(
+    change: Callable[[Run], Run],
+) -> None:
+    first, second, third = regression_runs()
+
+    with pytest.raises(GateError, match="条件の違うもの"):
+        record_regression([first, second, change(third)], fingerprint="head")
 
 
 def test_同じ実行を2回数えて_落ちた退行ケースを合格にできない() -> None:

@@ -105,6 +105,9 @@ def test_通す変更は終了コード0で_記録と実測の表を残す(
     assert "| a0 | 1 か所で答えられる | 3/3 | 0 | 0 | - |" in output
     assert "正答率: 前 100.0% → 後 100.0%" in output
     assert "| 後だけの、答えがある質問の正答率 | 100.0%" in output
+    assert "| 絶対の下限 | 実測 | 線 | 判定 |" in output
+    assert "合格ライン" not in output
+    assert "採点器が未確認" in output
     record = parse_gate_record((tmp_path / "record.json").read_text(encoding="utf-8"))
     assert record.full_set
     assert len(record.regression.fingerprint) == 64
@@ -305,6 +308,16 @@ def test_記録の文字に改行や見出しがあっても_報告の行を増�
     assert [line for line in report.splitlines() if line.startswith(("## ", "::"))] == [
         "## 品質ゲート: 止める"
     ]
+
+
+def test_使える一致の記録を渡すと_正答率の下限も判定する(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "agreement.json"
+    save_record(path, AGREEMENT)
+
+    assert _gate(tmp_path, options=["--agreement", str(path)]) == 0
+    assert "採点器が未確認" not in capsys.readouterr().out
 
 
 def test_違う採点器の一致の記録を渡すと断る(

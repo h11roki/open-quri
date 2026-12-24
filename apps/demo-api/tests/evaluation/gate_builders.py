@@ -2,6 +2,7 @@
 
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -92,9 +93,14 @@ def make_run(
             judge=JUDGE,
         ),
         started_at=STARTED_AT + timedelta(hours=position),
-        citable_evidence=frozenset({block(1)}),
-        **manifest,
+        **({"citable_evidence": frozenset({block(1)})} | manifest),
     )
+
+
+WEAK_AGREEMENT = AGREEMENT.model_copy(
+    update={"correctness": replace(AGREEMENT.correctness, kappa=0.1)}
+)
+UNLABELED_AGREEMENT = AGREEMENT.model_copy(update={"labeled_model_names": ("other",)})
 
 
 def regression_runs(*grades_by_run: Mapping[str, Grade | None]) -> list[Run]:
@@ -153,6 +159,14 @@ def make_record(
 def passing_record() -> GateRecord:
     """区間の計算が重いので、変えないテストどうしで使い回す"""
     return make_record()
+
+
+def with_agreement(record: GateRecord, agreement: AgreementRecord | None) -> GateRecord:
+    assert record.full_set
+    comparison = record.full_set.comparison.model_copy(update={"agreement": agreement})
+    return record.model_copy(
+        update={"full_set": record.full_set.model_copy(update={"comparison": comparison})}
+    )
 
 
 class Repo:

@@ -21,12 +21,20 @@ from evaluation.gate import (
     Severity,
     Stage,
     decide_gate,
+    find_judge_problem,
     is_judge_confirmed,
 )
 from evaluation.gate_policy import GatePolicy, find_loosened_lines, find_loosened_policy
-from evaluation.gate_record import GateRecord, GateRecordError, parse_gate_record
+from evaluation.gate_record import (
+    GateRecord,
+    GateRecordError,
+    measured_conditions,
+    parse_gate_record,
+)
 from evaluation.judge import identify_judge
 from evaluation.lines import AcceptanceLines
+from evaluation.record import ComparisonRecord
+from evaluation.run_store import Judge
 
 _ANSWER_PATHS = ("packages/chat-core/src/", "apps/demo-api/src/")
 _DEPENDENCY_PATHS = (
@@ -156,19 +164,14 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
         return CheckedChange(record=None, decision=GateDecision(findings=tuple(findings)))
     match _find_past_state(before, after):
         case _PastState.PASSED:
-            restored = Finding(
-                Severity.CAUTION,
-                Stage.CHECK,
-                "main で前に通った状態へ戻す変更なので、測り直しを求めない",
+            restored = _caution(
+                "main で前に、退行ケースと線を満たした状態へ戻す変更なので、測り直しを求めない。"
+                "戻した変更の入れ直しなら、測り直す"
             )
             return CheckedChange(record=None, decision=GateDecision(findings=(*findings, restored)))
         case _PastState.REVERTED:
             findings.append(
-                Finding(
-                    Severity.STOP,
-                    Stage.CHECK,
-                    "main から戻された変更を、同じ記録のまま入れ直している。測り直す",
-                )
+                _stop("main から戻された変更を、同じ記録のまま入れ直している。測り直す")
             )
     checked = _check_record(before, after)
     return CheckedChange(
@@ -198,41 +201,64 @@ def _check_record(before: _Snapshot, after: _Snapshot) -> CheckedChange:
         decision = _decide_with_lines_of(before, record)
     except ValidationError as e:
         return _stopped(f"マージ先の gate_policy.json か floor_lines.json を読めない: {e}")
-    outdated = tuple(
-        Finding(Severity.STOP, Stage.CHECK, message) for message in _find_outdated(record, before)
-    )
     return CheckedChange(
         record=record,
         decision=GateDecision(
-            findings=(*outdated, *decision.findings), floor_results=decision.floor_results
+            findings=(*_check_with_base(record, before), *decision.findings),
+            floor_results=decision.floor_results,
         ),
     )
 
 
-def _find_outdated(record: GateRecord, before: _Snapshot) -> Iterator[str]:
+def _check_with_base(record: GateRecord, before: _Snapshot) -> Iterator[Finding]:
     """マージ先と違う条件で測った記録。CI ではこのコードがマージ先のものなので、採点器の版を比べられる"""
     if record.full_set is None:
         return
-    if record.full_set.before_fingerprint != before.fingerprint:
-        yield "変更前の測定が、マージ先のコードのものではない。マージ先を取り込んで測り直す"
     comparison = record.full_set.comparison
+    if record.full_set.before_fingerprint != before.fingerprint:
+        yield _stop("変更前の測定が、マージ先のコードのものではない。マージ先を取り込んで測り直す")
     judge = comparison.after.judge
     if judge and judge != identify_judge(provider=judge.provider, model_name=judge.model_name):
-        yield "採点器の版が、マージ先のものと違う。採点し直す"
+        yield _stop("採点器の版が、マージ先のものと違う。採点し直す")
     try:
         base_record = parse_gate_record(before.read(RECORD_PATH) or "")
     except GateRecordError:
         return
-    if base_record.full_set is None:
-        return
-    is_answer_changed = record.full_set.after_fingerprint != before.fingerprint
-    if is_answer_changed and judge != base_record.full_set.comparison.after.judge:
-        yield "採点器が、マージ先の記録のものと違う。採点器の変更は、答えの変更と別の PR にする"
-    if is_judge_confirmed(base_record.full_set.comparison) and not is_judge_confirmed(comparison):
-        yield (
-            "採点器と人の一致の記録が無くなった。マージ先では確かめてあるので、"
-            "--agreement を付けて記録を書き直す"
+    if measured_conditions(record.regression.side) != measured_conditions(
+        base_record.regression.side
+    ):
+        yield _caution(
+            "マージ先の記録と、モデル、温度、埋め込み、索引のどれかが違う。"
+            "マージ先と同じ条件で下がらないかは、この記録では分からない"
         )
+    if base_record.full_set:
+        yield from _compare_judges(
+            comparison,
+            base_record.full_set.comparison,
+            is_answer_changed=record.full_set.after_fingerprint != before.fingerprint,
+        )
+
+
+def _compare_judges(
+    comparison: ComparisonRecord, base: ComparisonRecord, *, is_answer_changed: bool
+) -> Iterator[Finding]:
+    judge, base_judge = comparison.after.judge, base.after.judge
+    if judge != base_judge and is_answer_changed:
+        yield _stop(
+            "採点器が、マージ先の記録のものと違う。"
+            "先に、main を今の採点器で採点した、記録だけの PR を入れる"
+        )
+    elif judge != base_judge:
+        yield _caution(f"採点器を替えた: {_describe_judge(base_judge)} → {_describe_judge(judge)}")
+    judge_problem = find_judge_problem(comparison)
+    if judge_problem and is_judge_confirmed(base):
+        yield _stop(f"マージ先では採点器を人と照合できていたが、{judge_problem}")
+
+
+def _describe_judge(judge: Judge | None) -> str:
+    if judge is None:
+        return "採点なし"
+    return f"{judge.provider}:{judge.model_name}（版 {judge.prompt_sha256[:12]}）"
 
 
 def _decide_with_lines_of(snapshot: _Snapshot, record: GateRecord) -> GateDecision:
@@ -244,8 +270,15 @@ def _decide_with_lines_of(snapshot: _Snapshot, record: GateRecord) -> GateDecisi
 
 
 def _stopped(message: str) -> CheckedChange:
-    finding = Finding(Severity.STOP, Stage.CHECK, message)
-    return CheckedChange(record=None, decision=GateDecision(findings=(finding,)))
+    return CheckedChange(record=None, decision=GateDecision(findings=(_stop(message),)))
+
+
+def _stop(message: str) -> Finding:
+    return Finding(Severity.STOP, Stage.CHECK, message)
+
+
+def _caution(message: str) -> Finding:
+    return Finding(Severity.CAUTION, Stage.CHECK, message)
 
 
 def _check_ruler_separated(before: _Snapshot, after: _Snapshot) -> list[Finding]:
@@ -256,13 +289,7 @@ def _check_ruler_separated(before: _Snapshot, after: _Snapshot) -> list[Finding]
     )
     if not changed:
         return []
-    return [
-        Finding(
-            Severity.STOP,
-            Stage.CHECK,
-            f"答えを決めるコードと物差しを、同じ PR で変えている: {'、'.join(changed)}",
-        )
-    ]
+    return [_stop(f"答えを決めるコードと物差しを、同じ PR で変えている: {'、'.join(changed)}")]
 
 
 def _check_guarded_files(before: _Snapshot, after: _Snapshot) -> Iterator[Finding]:
@@ -272,23 +299,20 @@ def _check_guarded_files(before: _Snapshot, after: _Snapshot) -> Iterator[Findin
         base_values = _parse_values(before.read(path))
         head_values = _parse_values(after.read(path))
         if head_values is None:
-            message = f"{path}: ファイルが無いか、JSON として読めない"
-            yield Finding(Severity.STOP, Stage.CHECK, message)
+            yield _stop(f"{path}: ファイルが無いか、JSON として読めない")
             continue
         can_compare = base_values is not None and guarded.is_valid(base_values)
         loosened = guarded.find_loosened(base_values, head_values) if can_compare else []
         for message in loosened:
-            yield Finding(Severity.STOP, Stage.CHECK, f"{path}: {message}")
+            yield _stop(f"{path}: {message}")
         if not loosened and not guarded.is_valid(head_values):
-            message = f"{path}: 値が正しくない。このままマージすると、以後の記録を判定できない"
-            yield Finding(Severity.STOP, Stage.CHECK, message)
+            yield _stop(f"{path}: 値が正しくない。このままマージすると、以後の記録を判定できない")
         unknown = sorted(head_values.keys() - guarded.model.model_fields.keys())
         if unknown:
-            message = (
+            yield _caution(
                 f"{path}: マージ先のコードが知らない項目がある: {'、'.join(unknown)}。"
                 "読むコードも足していなければ、以後の記録を判定できない"
             )
-            yield Finding(Severity.CAUTION, Stage.CHECK, message)
 
 
 def _parse_values(text: str | None) -> dict[str, Any] | None:
@@ -306,16 +330,12 @@ def _check_dependencies(before: _Snapshot, after: _Snapshot) -> list[Finding]:
     if not changed:
         return []
     return [
-        Finding(
-            Severity.CAUTION,
-            Stage.CHECK,
-            f"依存を変えている。答えが変わりうるが、照合では分からない: {'、'.join(changed)}",
-        )
+        _caution(f"依存を変えている。答えが変わりうるが、照合では分からない: {'、'.join(changed)}")
     ]
 
 
 class _PastState(Enum):
-    PASSED = "前に通った"
+    PASSED = "前に線を満たした"
     REVERTED = "main から戻された"
 
 

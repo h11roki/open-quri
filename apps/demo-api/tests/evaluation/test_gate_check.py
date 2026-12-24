@@ -13,17 +13,25 @@ from evaluation.gate import Severity
 from evaluation.gate_check import GateCheckError, answer_fingerprint, check_change
 from evaluation.gate_record import GateRecord
 from evaluation.judge import identify_judge
+from evaluation.record import AgreementRecord
 from evaluation.run_store import Grade
+from tests.evaluation.conftest import MODEL_NAME
 from tests.evaluation.gate_builders import (
+    CASES,
     FLOOR,
     JUDGE,
     POLICY,
+    REGRESSION_IDS,
+    UNLABELED_AGREEMENT,
+    WEAK_AGREEMENT,
     Repo,
     full_runs,
     make_record,
+    make_run,
     passing_record,
     regression_record,
     regression_runs,
+    with_agreement,
 )
 
 REPO_ROOT = Path(__file__).parents[4]
@@ -251,7 +259,7 @@ def test_記録だけを差し替える変更も照合する(repo: Repo, base: s
     assert any("が落ちた" in stop for stop in _stops(repo, base, failed))
 
 
-def test_mainで前に通った状態へ戻す変更を_測り直さずに通して注意を出す(
+def test_mainで前に線を満たした状態へ戻す変更を_測り直さずに通して注意を出す(
     repo: Repo, base: str
 ) -> None:
     code = repo.commit({ENGINE: "top_k = 1\n"})
@@ -261,9 +269,9 @@ def test_mainで前に通った状態へ戻す変更を_測り直さずに通し
     result = check_change(repo.path, base=merged, head=head)
 
     assert result.decision.is_passed
-    assert ["main で前に通った状態へ戻す" in one.message for one in result.decision.findings] == [
-        True
-    ]
+    (caution,) = result.decision.findings
+    assert "main で前に、退行ケースと線を満たした状態へ戻す" in caution.message
+    assert "入れ直しなら、測り直す" in caution.message
 
 
 def test_コードだけを戻して記録を戻さない変更は止める(repo: Repo, base: str) -> None:
@@ -408,17 +416,60 @@ def test_答えと一緒に採点器のモデルを替えた記録を止める(r
 
     stops = _stops(repo, base, repo.commit({RECORD: text}))
 
-    assert ["採点器が、マージ先の記録のものと違う" in stop for stop in stops] == [True]
+    assert ["main を今の採点器で採点した、記録だけの PR" in stop for stop in stops] == [True]
 
 
-def test_採点器を確かめたあとに_一致の記録を外すのを止める(repo: Repo, base: str) -> None:
+@pytest.mark.parametrize(
+    ("agreement", "message"),
+    [
+        (None, "一致の記録が無い。--agreement を付けて"),
+        (WEAK_AGREEMENT, "一致が基準に届いていない"),
+        (UNLABELED_AGREEMENT, f"後の回答のモデル（{MODEL_NAME}）に、人のラベルが無い"),
+    ],
+)
+def test_マージ先で確かめた採点器を_確かめていない記録を_理由ごとに止める(
+    agreement: AgreementRecord | None, message: str, repo: Repo, base: str
+) -> None:
     code = repo.commit({ENGINE: "top_k = 6\n"})
-    without = make_record(agreement=None)
-    head = repo.commit({RECORD: _record(repo, before=base, after=code, record=without)})
+    unconfirmed = with_agreement(passing_record(), agreement)
+    head = repo.commit({RECORD: _record(repo, before=base, after=code, record=unconfirmed)})
 
     (stop,) = _stops(repo, base, head)
 
-    assert "一致の記録が無くなった" in stop
+    assert message in stop
+
+
+def test_答えを変えずに採点器だけを替えた記録に_前と後の採点器を注意で出す(
+    repo: Repo, base: str
+) -> None:
+    text = _record(repo, before=base, after=base).replace(JUDGE.model_name, "lenient")
+
+    result = check_change(repo.path, base=base, head=repo.commit({RECORD: text}))
+
+    assert result.decision.is_passed
+    (caution,) = result.decision.findings
+    version = JUDGE.prompt_sha256[:12]
+    assert caution.message == (
+        f"採点器を替えた: bedrock:{JUDGE.model_name}（版 {version}） → "
+        f"bedrock:lenient（版 {version}）"
+    )
+
+
+def test_マージ先の記録と違う索引で測った記録に注意を出す(repo: Repo, base: str) -> None:
+    regression_cases = [case for case in CASES if case.id in REGRESSION_IDS]
+    regression, before, after = (
+        [make_run(cases, first + position, index_sha256="newer") for position in range(3)]
+        for cases, first in ((regression_cases, 100), (CASES, 0), (CASES, 10))
+    )
+    record = make_record(regression=regression, before=before, after=after)
+    code = repo.commit({ENGINE: "top_k = 6\n"})
+    head = repo.commit({RECORD: _record(repo, before=base, after=code, record=record)})
+
+    result = check_change(repo.path, base=base, head=head)
+
+    assert result.decision.is_passed
+    (caution,) = result.decision.findings
+    assert "マージ先の記録と、モデル、温度、埋め込み、索引のどれかが違う" in caution.message
 
 
 def test_依存だけを変えたら_測り直しを勧めて通す(repo: Repo, base: str) -> None:
@@ -532,6 +583,11 @@ def test_指紋は作業中のファイルに左右されず_中身と場所と�
     assert answer_fingerprint(repo.path, base) == before
     assert answer_fingerprint(repo.path / "apps", base) == before
 
+    (repo.path / ENGINE).write_text(BASE_FILES[ENGINE], encoding="utf-8")
+    (repo.path / ENGINE).chmod(0o755)
+    executable = repo.commit({})
+    assert answer_fingerprint(repo.path, executable) != before
+
     moved = repo.commit({ENGINE: None, ENGINE.replace("engine", "moved"): BASE_FILES[ENGINE]})
     assert answer_fingerprint(repo.path, moved) != before
 
@@ -562,12 +618,17 @@ def test_PRの照合コードを骨抜きにしても_マージ先のコード�
         }
     )
 
-    def check(side: Path) -> int:
+    def check(side: Path) -> subprocess.CompletedProcess[str]:
         command: Sequence[str] = (
             *(sys.executable, "-m", "evaluation", "gate-check"),
             *("--repo", str(repo.path), "--base", base, "--head", head),
         )
-        return subprocess.run(command, cwd=side / "apps/demo-api", check=False).returncode
+        return subprocess.run(
+            command, cwd=side / "apps/demo-api", check=False, capture_output=True, text=True
+        )
 
-    assert check(repo.path) == 0
-    assert check(tmp_path / "base") == 1
+    assert check(repo.path).returncode == 0
+    stopped = check(tmp_path / "base")
+    assert stopped.returncode == 1
+    assert "答えを決めるコードと物差しを、同じ PR で変えている" in stopped.stdout
+    assert f"{EVALUATION}/gate_check.py" in stopped.stdout

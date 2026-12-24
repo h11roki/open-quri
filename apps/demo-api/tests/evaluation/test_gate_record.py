@@ -83,7 +83,7 @@ def test_どの階層にも自由な文の項目を足せない(path: tuple[str 
         parse_gate_record(json.dumps(fields))
 
 
-def test_合否を書く項目が無い() -> None:
+def test_ゲートの合否を書く項目が無い() -> None:
     assert set(GateRecord.model_fields) == {"regression", "full_set"}
 
 

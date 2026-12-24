@@ -77,12 +77,22 @@ def decide_gate(record: GateRecord, *, policy: GatePolicy, floor: AcceptanceLine
 
 
 def is_judge_confirmed(comparison: ComparisonRecord) -> bool:
+    return find_judge_problem(comparison) is None
+
+
+def find_judge_problem(comparison: ComparisonRecord) -> str | None:
+    """採点器を人と照合できていない理由と、次にすること。照合できていれば None"""
     agreement, after = comparison.agreement, comparison.after
-    return (
-        agreement is not None
-        and agreement.judge == after.judge
-        and agreement.is_usable_for(after.model_name)
-    )
+    if agreement is None or agreement.judge != after.judge:
+        return "採点に使った採点器の、人との一致の記録が無い。--agreement を付けて記録を書き直す"
+    if not agreement.correctness.is_usable:
+        return "採点器と人の一致が基準に届いていない。採点器を直すか、人のラベルを足して照合し直す"
+    if not agreement.is_usable_for(after.model_name):
+        return (
+            f"後の回答のモデル（{after.model_name}）に、人のラベルが無い。"
+            "このモデルの回答に人のラベルを付けて照合し直す"
+        )
+    return None
 
 
 def _check_regression(record: RegressionRecord, policy: GatePolicy) -> Iterator[Finding]:

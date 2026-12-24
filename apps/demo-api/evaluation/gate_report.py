@@ -35,8 +35,9 @@ def format_gate_report(record: GateRecord | None, decision: GateDecision) -> str
             sections.append(_format_full_set(record.full_set))
             sections.append(
                 "### 段階 2: 絶対の下限\n\n"
-                "次の表の「合格ライン」と「線」は、ここでは品質ゲートの下限（floor_lines.json）を指す\n\n"
-                f"{format_lines_table(record.full_set.after_measurements, decision.floor_results)}"
+                + format_lines_table(
+                    record.full_set.after_measurements, decision.floor_results, title="絶対の下限"
+                )
             )
     return "\n\n".join(sections)
 
