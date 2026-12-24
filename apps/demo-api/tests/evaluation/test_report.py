@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from evaluation.comparison import compare_runs
 from evaluation.metrics import score_run
-from evaluation.report import format_comparison_table, format_run_table, percentile_95
+from evaluation.report import format_comparison_table, format_run_table
 from evaluation.run_store import Failed, Grade
 from tests.evaluation.conftest import (
     answerable,
@@ -14,11 +14,6 @@ from tests.evaluation.conftest import (
     run,
     unanswerable,
 )
-
-
-def test_95パーセンタイルは最近順位法で測った値のどれかを返す() -> None:
-    assert percentile_95([float(value) for value in range(20, 0, -1)]) == 19.0
-    assert percentile_95([4.0]) == 4.0
 
 
 def test_平均と中央値と95パーセンタイルを単位つきで並べる() -> None:

@@ -1,0 +1,20 @@
+"""ばらつきの見積もりのテスト"""
+
+import pytest
+
+from evaluation.estimates import bootstrap_mean, percentile_95
+
+
+def test_ブートストラップの区間は平均を挟み同じ入力なら同じになる() -> None:
+    values = [float(value) for value in range(-10, 31)]
+
+    interval = bootstrap_mean(values)
+
+    assert interval.lower == pytest.approx(10 - 1.96 * 11.83 / 41**0.5, abs=0.4)
+    assert interval.upper == pytest.approx(10 + 1.96 * 11.83 / 41**0.5, abs=0.4)
+    assert bootstrap_mean(values) == interval
+
+
+def test_95パーセンタイルは最近順位法で測った値のどれかを返す() -> None:
+    assert percentile_95([float(value) for value in range(20, 0, -1)]) == 19.0
+    assert percentile_95([4.0]) == 4.0

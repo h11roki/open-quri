@@ -1,13 +1,13 @@
 """前と後の実行を、同じ質問どうしの差で比べる。基準は docs/adr/0002-rag-evaluation.md"""
 
 import math
-import random
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from uuid import UUID
 
+from evaluation.estimates import Interval, bootstrap_mean
 from evaluation.metrics import CORRECTNESS_LABEL, Goal, Metric, RunScore, Unit, score_run
 from evaluation.run_store import Answered, Judge, Run, RunManifest
 
@@ -15,8 +15,6 @@ _REQUIRED_RUN_COUNT = 3
 _MINIMUM_QUESTION_COUNT = 30
 _REQUIRED_QUESTION_PERCENT = 90
 ACCEPTED_CORRECTNESS_DROP = 0.10
-_RESAMPLE_COUNT = 10_000
-_RANDOM_SEED = 0
 
 
 class ComparisonError(Exception):
@@ -43,12 +41,6 @@ class Quality:
 
     judge: Judge
     verdict: QualityVerdict
-
-
-@dataclass(frozen=True)
-class Interval:
-    lower: float
-    upper: float
 
 
 @dataclass(frozen=True)
@@ -147,17 +139,6 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
     )
 
 
-def paired_bootstrap(differences: Sequence[float]) -> Interval:
-    """質問を選び直して、差の平均の 95% 区間を出す。同じ入力には同じ区間を返す"""
-    generator = random.Random(_RANDOM_SEED)
-    means = sorted(
-        statistics.fmean(generator.choices(differences, k=len(differences)))
-        for _ in range(_RESAMPLE_COUNT)
-    )
-    tail = round(_RESAMPLE_COUNT * 0.025)
-    return Interval(lower=means[tail], upper=means[-tail - 1])
-
-
 def _ensure_comparable(before: Sequence[Run], after: Sequence[Run]) -> None:
     runs = [*before, *after]
     if any(run.cases != runs[0].cases for run in runs):
@@ -233,7 +214,7 @@ def _pair(before: Sequence[Metric], after: Sequence[Metric]) -> PairedMeans | No
         question_count=len(case_ids),
         before_run_means=_run_means(before, case_ids),
         after_run_means=_run_means(after, case_ids),
-        interval=paired_bootstrap(differences) if len(differences) > 1 else None,
+        interval=bootstrap_mean(differences) if len(differences) > 1 else None,
     )
 
 

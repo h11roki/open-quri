@@ -1,6 +1,5 @@
 """指標と比較を Markdown の表にする"""
 
-import math
 import statistics
 from collections import Counter
 
@@ -11,17 +10,13 @@ from evaluation.comparison import (
     MetricComparison,
     RunsComparison,
 )
+from evaluation.estimates import percentile_95
 from evaluation.metrics import Metric, RunScore, Unit
 from evaluation.prices import MODEL_PRICES
 from evaluation.run_store import Judge, Run, RunJudgement, RunManifest
 
 _NOT_AVAILABLE = "-"
 _VERSION_LENGTH = 12
-
-
-def percentile_95(values: list[float]) -> float:
-    """95 パーセンタイル（最近順位法。実際に測った値のどれかになる）"""
-    return sorted(values)[math.ceil(len(values) * 0.95) - 1]
 
 
 def format_run_table(run: Run, score: RunScore) -> str:

@@ -6,15 +6,14 @@ import pytest
 
 from evaluation.comparison import (
     ComparisonError,
-    Interval,
     MetricComparison,
     Quality,
     QualityVerdict,
     RunsComparison,
     Verdict,
     compare_runs,
-    paired_bootstrap,
 )
+from evaluation.estimates import Interval
 from evaluation.run_store import Failed, Grade, Judge, Run
 from tests.evaluation.conftest import (
     JUDGE,
@@ -48,16 +47,6 @@ def _timed_run(position: int, times: dict[str, float | None], **overrides: objec
 
 def _metric(comparison: RunsComparison, label: str = FIRST_ANSWER_TEXT) -> MetricComparison:
     return next(metric for metric in comparison.metrics if metric.label == label)
-
-
-def test_ブートストラップの区間は差の平均を挟み同じ入力なら同じになる() -> None:
-    differences = [float(value) for value in range(-10, 31)]
-
-    interval = paired_bootstrap(differences)
-
-    assert interval.lower == pytest.approx(10 - 1.96 * 11.83 / 41**0.5, abs=0.4)
-    assert interval.upper == pytest.approx(10 + 1.96 * 11.83 / 41**0.5, abs=0.4)
-    assert paired_bootstrap(differences) == interval
 
 
 def test_質問ごとに実行の平均を取ってから同じ質問どうしの差を取る() -> None:
