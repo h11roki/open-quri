@@ -393,7 +393,7 @@ class PydanticAIChatEngine:
         event_queue: asyncio.Queue[ChatEngineEvent | None] = asyncio.Queue()
         pending_reasoning_id: str | None = None
         collected_reasoning: dict[str, list[str]] = {}
-        emitted_text_length = 0
+        emitted_text = ""
         citation_marker_filter = _CitationMarkerFilter()
         # 図を書かせるときは、回答の図を出す前に見直す（quri#2041 の ADR）
         review_usage = RunUsage()
@@ -417,7 +417,7 @@ class PydanticAIChatEngine:
             events: Any,
         ) -> None:
             """event_stream_handler: reasoning/tool/text イベントをキューに送る。"""
-            nonlocal pending_reasoning_id, emitted_text_length
+            nonlocal pending_reasoning_id, emitted_text
             async for event in events:
                 match event:
                     case PartStartEvent(part=ThinkingPart() as part):
@@ -431,13 +431,13 @@ class PydanticAIChatEngine:
                         if pending_reasoning_id is not None and delta.content_delta:
                             collected_reasoning[pending_reasoning_id].append(delta.content_delta)
                     case PartStartEvent(part=TextPart() as part) if part.content:
-                        emitted_text_length += len(part.content)
+                        emitted_text += part.content
                         filtered = citation_marker_filter.feed(part.content)
                         if filtered:
                             await event_queue.put(TextDelta(content=filtered))
                     case PartDeltaEvent(delta=TextPartDelta() as delta):
                         if delta.content_delta:
-                            emitted_text_length += len(delta.content_delta)
+                            emitted_text += delta.content_delta
                             filtered = citation_marker_filter.feed(delta.content_delta)
                             if filtered:
                                 await event_queue.put(TextDelta(content=filtered))
@@ -561,15 +561,16 @@ class PydanticAIChatEngine:
             "エージェント応答完了: chars=%d, streamed=%d, answer_basis_declared=%s, "
             "answer_basis_block_count=%d, answer_type=%s",
             len(final_text),
-            emitted_text_length,
+            len(emitted_text),
             answer_basis_declared,
             answer_basis_block_count,
             answer_type,
         )
 
         # TextPartDelta が emit されなかった場合（TestModel等）のフォールバック
-        if emitted_text_length < len(final_text):
-            filtered_tail = citation_marker_filter.feed(final_text[emitted_text_length:])
+        unsent_text = final_text[len(emitted_text) :]
+        if unsent_text:
+            filtered_tail = citation_marker_filter.feed(unsent_text)
             if filtered_tail and figure_blocks is not None:
                 async for event in figure_blocks.feed(filtered_tail):
                     yield event
@@ -602,7 +603,7 @@ class PydanticAIChatEngine:
                     messages=result.new_messages(),
                     state=deps,
                     cited_blocks=cited_blocks,
-                    answer=final_text,
+                    answer=emitted_text + unsent_text,
                     input_tokens=token_usage.input_tokens,
                     output_tokens=token_usage.output_tokens,
                     answer_basis_tool_name=_ANSWER_BASIS_TOOL_NAME,

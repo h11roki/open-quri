@@ -4,10 +4,12 @@
 """
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from uuid import UUID
 
+from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models import Model
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from quri_chat_core.domain.retrieval import RetrievedBlock
@@ -109,6 +111,22 @@ class TestTraceRecord:
         assert record.output_tokens > 0
         assert record.elapsed_s >= 0
         assert record.started_at.tzinfo is not None
+
+    async def test_検索の前に書いた文も画面に出したとおり回答に含める(self) -> None:
+        async def stream(
+            messages: list[ModelMessage], _info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            if len(messages) == 1:
+                yield "教材を確認します。"
+                yield {1: DeltaToolCall(name="keyword_search", json_args='{"query": "a"}')}
+            else:
+                yield "回答です。"
+
+        record = await _answer(
+            FunctionModel(stream_function=stream), retrievers={"keyword_search": []}
+        )
+
+        assert record.answer == "教材を確認します。回答です。"
 
     async def test_ツール呼び出しごとに名前と引数と返ったチャンクを返った順に記録する(self) -> None:
         first = _make_block(block_id=VISIBLE_ID, title="第1章")
