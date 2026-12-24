@@ -75,7 +75,6 @@ class TestBedrockChat:
             [
                 model_turn("<thinking", ">検索する</thinking>\n", tool=_SEARCH),
                 model_turn(_ANSWER[:10], _ANSWER[10:], "<thinking>申告する</thinking>", tool=basis),
-                model_turn(_ANSWER),
             ]
         )
 
@@ -84,6 +83,7 @@ class TestBedrockChat:
         deltas = [e["delta"] for e in events if e.get("type") == "text-delta"]
         assert "".join(deltas) == _ANSWER
         assert len(deltas) == 2
+        assert len(api.converse_requests) == 2
         assert [e["title"] for e in events if e.get("type") == "source-document"] == [
             "NN 講義ノート"
         ]

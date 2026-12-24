@@ -427,7 +427,7 @@ src/infrastructure/
   chunking.py                  # チャンク分割（matsuolab/quri の pipeline のコピー、150/20 トークン）
   embeddings.py                # Embedder Protocol と OpenAI / Gemini / Bedrock 実装
   bedrock_client.py            # Bedrock のクライアントの作成と、起動時の認証情報の確認
-  nova_answer_filter.py        # Nova の回答から考え中の文と繰り返しを除く
+  nova_answer_filter.py        # Nova の回答から考え中の文を除く
   llm_provider.py              # LLM_PROVIDER ごとのチャットモデルと Embedder の組み立て
   retrieval/sqlite_retriever.py  # keyword / vector の Retriever 実装
 scripts/build_index.py         # 索引ビルド CLI
