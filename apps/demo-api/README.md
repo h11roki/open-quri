@@ -13,7 +13,7 @@ RAG チャットを、単体で動く形で提供します。
 
 - [uv](https://docs.astral.sh/uv/) 0.12.10 以降（`pnpm dev` の事前チェックは `uv run --no-build` で動かす。古い uv では
   チェックが失敗して MSW モックモードで起動するので、`uv self update` で更新する）
-- 次のどれか（チャット応答とクエリ埋め込みに使用。各自で用意）
+- 次のどれか（チャット応答とクエリ埋め込みに使用。各自で用意。2 つを[組み合わせる](#配布された索引を使い回答だけ-nova-にする)こともできる）
   - OpenAI API キー（`LLM_PROVIDER=openai`。既定）
   - Gemini API キー（`LLM_PROVIDER=gemini`。[Google AI Studio](https://aistudio.google.com/apikey) の無料枠でよい。
     [Gemini（無料枠）で動かす](#gemini無料枠で動かす)を参照）
@@ -33,11 +33,12 @@ uv sync --all-extras
 
 ```bash
 # .env または環境変数で設定
-LLM_PROVIDER=openai                    # 既定値（openai、gemini、bedrock。チャット応答とクエリ埋め込みの提供元）
-OPENAI_API_KEY=sk-...                  # LLM_PROVIDER=openai のとき必須
-GEMINI_API_KEY=...                     # LLM_PROVIDER=gemini のとき必須
-AWS_PROFILE=...                        # LLM_PROVIDER=bedrock のとき使う（未設定なら boto3 の既定の認証情報）
-AWS_REGION=us-east-1                   # 既定値（LLM_PROVIDER=bedrock のリージョン）
+LLM_PROVIDER=openai                    # 既定値（openai、gemini、bedrock。チャット応答の提供元）
+# EMBEDDING_PROVIDER=gemini            # 任意（質問と索引の埋め込みの提供元。書かなければ LLM_PROVIDER と同じ）
+OPENAI_API_KEY=sk-...                  # どちらかの提供元が openai のとき必須
+GEMINI_API_KEY=...                     # どちらかの提供元が gemini のとき必須
+AWS_PROFILE=...                        # どちらかの提供元が bedrock のとき使う（未設定なら boto3 の既定の認証情報）
+AWS_REGION=us-east-1                   # 既定値（bedrock のリージョン）
 ANSWER_AGENT_MODEL_NAME=gpt-5.6-luna   # 必須（LLM_PROVIDER のモデル名。Gemini なら例: gemini-3.5-flash-lite）
 INDEX_DB_PATH=data/index.sqlite        # 既定値
 CHAT_DB_PATH=data/chat.sqlite          # 既定値（gitignore 済み・使い捨て）
@@ -53,7 +54,7 @@ uv run uvicorn "src.main:create_app" --factory --reload --host 127.0.0.1 --port 
 - `.env.example` を `.env` に写して値を入れると、上の設定をまとめて用意できます
   （`.env.example` では `QURI_TRACE=1` にしてあります）
 - 必須設定や索引が欠けている場合は、設定方法を案内するエラーで起動に失敗します
-- 索引を作った埋め込みモデルが `LLM_PROVIDER` の埋め込みモデルと違う場合も、両方のモデル名を示す
+- 索引を作った埋め込みモデルが、検索に使う埋め込みモデルと違う場合も、両方のモデル名を示す
   エラーで起動に失敗します（[埋め込みモデルの照合](#埋め込みモデルの照合)）
 - 会話履歴は `chat.sqlite` に保存されます。壊れた場合は削除すれば空の状態で再生成されます
 - バージョン分岐導入前など、現行スキーマと互換性のない `chat.sqlite` は自動移行されません。
@@ -120,7 +121,7 @@ learning-app を**ローカル demo-api モード**（Auth0 なし・このサ�
 ブラウザから教材検索つきチャットを通しで試せます。
 
 いちばん簡単なのはリポジトリルートの `pnpm dev` です。demo-api の前提
-（`uv` / `LLM_PROVIDER` に対応する API キー（`bedrock` なら不要） / `ANSWER_AGENT_MODEL_NAME` / `data/index.sqlite`）が揃っていれば、
+（`uv` / `LLM_PROVIDER` と、書いていれば `EMBEDDING_PROVIDER` に対応する API キー（`bedrock` なら不要） / `ANSWER_AGENT_MODEL_NAME` / `data/index.sqlite`）が揃っていれば、
 demo-api（`http://localhost:8001`）と learning-app（`http://localhost:5173`）を同時に起動し、
 `VITE_API_BASE_URL=http://localhost:8001` を渡してローカル demo-api モードで繋ぎます
 （揃っていなければ MSW モックモードにフォールバック）。手順の全体像はルートの
@@ -192,8 +193,10 @@ VITE_API_BASE_URL=http://localhost:8001 pnpm dev   # http://localhost:5173
 
 2. `LLM_PROVIDER` と、それに対応する API キー、`ANSWER_AGENT_MODEL_NAME` を設定する
    （[サーバの起動](#サーバの起動)と同じ。API キーはクエリ埋め込みとチャット応答に使われます）。
-   `LLM_PROVIDER` は、**配布された索引を作ったときと同じもの**にしてください。Gemini の埋め込みで
+   埋め込みの提供元は、**配布された索引を作ったときと同じもの**にしてください。Gemini の埋め込みで
    作られた索引なら `LLM_PROVIDER=gemini`、OpenAI の埋め込みなら `LLM_PROVIDER=openai`（既定）です。
+   回答を別の提供元にするときは、索引に合わせた提供元を `EMBEDDING_PROVIDER` に書きます
+   （例: [回答だけ Nova にする](#配布された索引を使い回答だけ-nova-にする)）。
    違うと起動時にエラーになります（[埋め込みモデルの照合](#埋め込みモデルの照合)）。
 3. [サーバの起動](#サーバの起動)の手順でサーバを起動し、learning-app から接続する。
 
@@ -253,7 +256,7 @@ data/materials/
 - `google_drive_file_id`（任意）を付けると、その教材の閲覧画面に「Colab で開く」導線が出ます
   （`https://colab.research.google.com/drive/{id}` を新規タブで開く）
 
-索引の生成（チャンクの埋め込みの生成に、`LLM_PROVIDER` に対応する API キーか AWS の認証情報が必要です）:
+索引の生成（チャンクの埋め込みの生成に、埋め込みの提供元の API キーか AWS の認証情報が必要です）:
 
 ```bash
 # OpenAI の埋め込み（text-embedding-3-large・3072 次元）で作る
@@ -269,23 +272,24 @@ LLM_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \
   --materials-dir data/materials --output data/index.sqlite
 ```
 
-`LLM_PROVIDER` と認証の設定は、サーバと同じく環境変数か `.env` から読みます。索引には使った埋め込み
-モデルが記録されるので、サーバは**索引を作ったときと同じ `LLM_PROVIDER`** で起動してください。
+埋め込みの提供元は、サーバと同じく `EMBEDDING_PROVIDER`（無ければ `LLM_PROVIDER`）で決まります。設定は環境変数か
+`.env` から読みます。索引には使った埋め込みモデルが記録されるので、サーバは**索引を作ったときと同じ埋め込みの提供元**で
+起動してください。同じ `.env` を使えば、必ずそろいます。
 
 ### 埋め込みモデルの照合
 
 ベクトル検索は、質問の埋め込みと索引のチャンクの埋め込みを比べます。違うモデルの埋め込み同士は
 比べても意味がないため、サーバは起動時に、索引に記録された埋め込みモデル（名前と次元数）が
-`LLM_PROVIDER` の埋め込みモデルと同じかを確かめます。
+検索に使う埋め込みモデルと同じかを確かめます。
 
-| `LLM_PROVIDER` | チャット応答 | 質問と索引の埋め込み |
+| 提供元 | `LLM_PROVIDER` に書いたときのチャット応答 | `EMBEDDING_PROVIDER`（無ければ `LLM_PROVIDER`）に書いたときの、質問と索引の埋め込み |
 |---|---|---|
 | `openai`（既定） | `ANSWER_AGENT_MODEL_NAME` の OpenAI モデル | `text-embedding-3-large`（3072 次元） |
 | `gemini` | `ANSWER_AGENT_MODEL_NAME` の Gemini モデル | `gemini-embedding-001`（768 次元） |
 | `bedrock` | `ANSWER_AGENT_MODEL_NAME` の Bedrock モデル | `amazon.titan-embed-text-v2:0`（1024 次元） |
 
-違う場合は、次のようなエラーで起動に失敗します。索引を作ったときと同じ `LLM_PROVIDER` で起動するか、
-いまの `LLM_PROVIDER` で `build_index.py` を実行して索引を作り直してください。教材ファイルがなければ、
+違う場合は、次のようなエラーで起動に失敗します。索引を作った埋め込みの提供元を `EMBEDDING_PROVIDER` に書いて起動するか、
+いまの設定で `build_index.py` を実行して索引を作り直してください。教材ファイルがなければ、
 [既存の索引から埋め込みだけを作り直せます](#既存の索引から埋め込みだけを作り直す)。
 
 ```
@@ -296,10 +300,10 @@ LLM_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \
 
 ### 既存の索引から埋め込みだけを作り直す
 
-教材ファイルがなくても、手元の索引を別の `LLM_PROVIDER` の埋め込みで作り直せます。PDF から作られた索引にも使えます。
+教材ファイルがなくても、手元の索引を別の提供元の埋め込みで作り直せます。PDF から作られた索引にも使えます。
 
 ```bash
-# LLM_PROVIDER と認証の設定は、サーバと同じく環境変数か .env から読む
+# 提供元（EMBEDDING_PROVIDER、無ければ LLM_PROVIDER）と認証の設定は、サーバと同じく環境変数か .env から読む
 uv run python scripts/reembed_index.py --source data/index.sqlite --output data/index-new.sqlite
 ```
 
@@ -361,6 +365,7 @@ OpenAI のキーがなくても、Google AI Studio の無料枠の Gemini API �
 ## Amazon Bedrock で動かす
 
 AWS のアカウントだけで動かせます。チャットは Amazon Nova、埋め込みは Amazon Titan Text Embeddings V2 を使います。
+Gemini の埋め込みで作った索引があるなら、[回答だけを Nova にする](#配布された索引を使い回答だけ-nova-にする)こともできます。
 Bedrock の呼び出しには料金がかかります（[料金](https://aws.amazon.com/bedrock/pricing/)）。
 
 1. `bedrock:InvokeModel` と `bedrock:InvokeModelWithResponseStream` を使えるプロファイルを用意し、ログインする
@@ -385,6 +390,25 @@ Bedrock の呼び出しには料金がかかります（[料金](https://aws.ama
    ```bash
    INDEX_DB_PATH=/absolute/path/to/index-bedrock.sqlite pnpm dev
    ```
+
+### 配布された索引を使い、回答だけ Nova にする
+
+Gemini の埋め込みで作られた索引を、作り直さずに使えます。上の手順 1 のあと、`.env` に次を書いて `pnpm dev` を実行します。
+
+```bash
+LLM_PROVIDER=bedrock
+EMBEDDING_PROVIDER=gemini
+GEMINI_API_KEY=...
+AWS_PROFILE=<your-profile>
+AWS_REGION=us-east-1
+ANSWER_AGENT_MODEL_NAME=us.amazon.nova-lite-v1:0
+```
+
+- **質問の文は 2 つの提供元に渡ります。** 回答の提供元（Bedrock）には質問、履歴、検索で返った教材が、埋め込みの提供元
+  （Gemini）には検索語（最初の質問では質問文そのもの）が送られます。詳しくは[安全設計](../../docs/safety-design.md#守れないこと)を見てください
+- 改善の前後の品質を測ったのは、この組だけです。ほかの組み合わせも起動できますが、Titan の埋め込みを含めて品質は測っていません
+  （[ADR 0013](../../docs/adr/0013-choose-embedding-provider-separately.md)）
+- `EMBEDDING_PROVIDER` が無い古い版に戻すときは、`.env` からこの行を消してください。残っていると起動しません
 
 ### Bedrock のエラーと対処
 
@@ -448,7 +472,7 @@ src/infrastructure/
   embeddings.py                # Embedder Protocol と OpenAI / Gemini / Bedrock 実装
   bedrock_client.py            # Bedrock のクライアントの作成と、起動時の認証情報の確認
   nova_answer_filter.py        # Nova の回答から考え中の文を除く
-  llm_provider.py              # LLM_PROVIDER ごとのチャットモデルと Embedder の組み立て
+  llm_provider.py              # LLM_PROVIDER と EMBEDDING_PROVIDER に応じたチャットモデルと Embedder の組み立て
   retrieval/sqlite_retriever.py  # keyword / vector の Retriever 実装
 scripts/build_index.py         # 索引ビルド CLI
 scripts/reembed_index.py       # 埋め込みの作り直し CLI
