@@ -1229,7 +1229,7 @@ class TestStreamResponseWithToolFactories:
         """TextPartDelta 経路でトークン単位の TextDelta が複数 emit される。
 
         TestModel は TextPartDelta を発行しないため FunctionModel の stream_function で代替する。
-        末尾フォールバック（emitted_text_length < len(final_text)）ではなく
+        末尾フォールバック（イベントで届かなかった文を最後に出す処理）ではなく
         TextPartDelta ハンドラ経由で emit されることを保護する。
         """
         chunks = ["こんに", "ちは、", "世界！"]
@@ -1311,7 +1311,7 @@ class TestStreamResponseWithToolFactories:
     async def test_citation_marker_is_stripped_via_fallback_path(self) -> None:
         """本文のイベントが届かず、確定した回答だけが得られたときもマーカーが除去される。
 
-        末尾フォールバック（emitted_text_length < len(final_text)）経路の回帰を保護する。
+        末尾フォールバック（イベントで届かなかった文を最後に出す処理）経路の回帰を保護する。
         """
         marker = f"{_CITATION_MARKER_START}citedeadbeef-dead-beef-dead-beefdeadbeef{_CITATION_MARKER_END}"
 
