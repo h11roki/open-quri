@@ -6,6 +6,8 @@ RAG チャットを、単体で動く形で提供します。
 
 - 検索エンジン本体: [`packages/chat-core`](../../packages/chat-core)（`quri-chat-core`）
 - 検索の実装: sqlite による `Retriever` 実装（このアプリの `src/infrastructure/retrieval/`）
+- 会話の最初の質問は、回答のモデルに送る前に、アプリが質問文のままベクトル検索します。2 問目からは、
+  検索するかどうかと検索語をモデルが決めます（[ADR 0005](../../docs/adr/0005-search-question-first.md)）
 
 ## 必要なもの
 
@@ -79,8 +81,8 @@ uv run uvicorn "src.main:create_app" --factory --reload --host 127.0.0.1 --port 
 --- end trace ---
 ```
 
-- `[tool call]` / `[tool return]`: AI が呼んだ検索のツールと検索語、返ったチャンク（ID の先頭 8 文字・
-  教材名・検索の種類・スコア・本文の先頭）
+- `[tool call]` / `[tool return]`: 検索のツールと検索語、返ったチャンク（ID の先頭 8 文字・
+  教材名・検索の種類・スコア・本文の先頭）。会話の最初の質問では、1 件目はアプリが質問文のまま呼んだものです
 - `[answer basis]`: AI が `record_answer_basis` で申告した回答の種類（answer_type）と、根拠に申告した
   チャンクの数・引用に採った数・外した数。外した ID は全桁と理由を出します
   - `UUID として読めない ID`（`invalid_uuid`）
@@ -325,6 +327,7 @@ OpenAI のキーがなくても、Google AI Studio の無料枠の Gemini API �
 [Gemini API のレート制限のページ](https://ai.google.dev/gemini-api/docs/rate-limits)で確認してください。
 1 つの質問で、回答のモデルを検索ツールの呼び出しと回答の生成のために複数回（最大 10 回）、
 埋め込みモデルを `vector_search` の呼び出しごとに 1 回呼ぶため、続けて質問すると早く上限に達します。
+会話の最初の質問では、必ず 1 回は埋め込みモデルを呼びます。
 
 上限に達したときの表示と対処:
 
