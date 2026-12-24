@@ -341,3 +341,30 @@ class TestCreateAppEmbeddingModelCheck:
 
         assert exc_info.value.found == OPENAI_EMBEDDING_MODEL
         assert exc_info.value.expected == GEMINI_EMBEDDING_MODEL
+
+    @pytest.mark.usefixtures("isolated_aws")
+    async def test_Geminiの埋め込みで作った索引でもEMBEDDING_PROVIDERを指定すればBedrockで答えられる(
+        self,
+        materials_dir: Path,
+        tmp_path: Path,
+        connections: list[IndexConnection],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+        conn = await _connect_index_built_with(GEMINI_EMBEDDING_MODEL, materials_dir, tmp_path)
+        connections.append(conn)
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            gemini_api_key="gemini-fake-key",
+            answer_agent_model_name="us.amazon.nova-lite-v1:0",
+            chat_db_path=str(tmp_path / "chat.sqlite"),
+        )
+
+        with pytest.raises(IndexEmbeddingModelMismatchError):
+            create_app(settings, index_conn=conn)
+        app = create_app(
+            settings.model_copy(update={"embedding_provider": "gemini"}), index_conn=conn
+        )
+
+        assert app is not None

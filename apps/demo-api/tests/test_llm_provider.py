@@ -1,14 +1,29 @@
-"""LLM_PROVIDER ごとのチャットモデルと埋め込みの組み立てのテスト"""
+"""LLM_PROVIDER と EMBEDDING_PROVIDER に応じた、チャットモデルと埋め込みの組み立てのテスト"""
+
+from itertools import product
+from typing import get_args
 
 import pytest
 from pydantic_ai.models.bedrock import BedrockConverseModel
 from pydantic_ai.models.google import GoogleModel
 from pydantic_ai.models.openai import OpenAIResponsesModel
 
-from src.config import AgentSettings
+from src.config import AgentSettings, LlmProviderName
 from src.infrastructure.embeddings import BedrockEmbedder, GeminiEmbedder, OpenAIEmbedder
-from src.infrastructure.llm_provider import create_llm_provider
+from src.infrastructure.llm_provider import create_embedder, create_llm_provider
 from src.infrastructure.nova_answer_filter import NovaAnswerFilter
+
+_CHAT_MODEL_TYPES = {
+    "openai": OpenAIResponsesModel,
+    "gemini": GoogleModel,
+    "bedrock": BedrockConverseModel,
+}
+_CHAT_CAPABILITY_TYPES = {"openai": [], "gemini": [], "bedrock": [NovaAnswerFilter]}
+_EMBEDDER_TYPES = {
+    "openai": OpenAIEmbedder,
+    "gemini": GeminiEmbedder,
+    "bedrock": BedrockEmbedder,
+}
 
 
 class TestCreateLlmProvider:
@@ -51,3 +66,48 @@ class TestCreateLlmProvider:
         assert isinstance(provider.create_embedder(), BedrockEmbedder)
         (capability,) = provider.create_chat_capabilities()
         assert isinstance(capability, NovaAnswerFilter)
+
+    @pytest.mark.usefixtures("isolated_aws")
+    @pytest.mark.parametrize(
+        ("chat", "embedding"), product(get_args(LlmProviderName), get_args(LlmProviderName))
+    )
+    def test_回答はLLM_PROVIDER_埋め込みはEMBEDDING_PROVIDERの提供元で作る(
+        self,
+        chat: LlmProviderName,
+        embedding: LlmProviderName,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+        provider = create_llm_provider(
+            AgentSettings(
+                llm_provider=chat,
+                embedding_provider=embedding,
+                openai_api_key="sk-fake",
+                gemini_api_key="gemini-fake",
+            )
+        )
+
+        assert isinstance(provider.create_chat_model("model"), _CHAT_MODEL_TYPES[chat])
+        capability_types = [type(one) for one in provider.create_chat_capabilities()]
+        assert capability_types == _CHAT_CAPABILITY_TYPES[chat]
+        assert isinstance(provider.create_embedder(), _EMBEDDER_TYPES[embedding])
+
+
+class TestCreateEmbedder:
+    @pytest.mark.usefixtures("isolated_aws")
+    def test_回答の提供元の認証がなくても埋め込みを作れる(self) -> None:
+        embedder = create_embedder(
+            AgentSettings(
+                llm_provider="bedrock", embedding_provider="gemini", gemini_api_key="gemini-fake"
+            )
+        )
+
+        assert isinstance(embedder, GeminiEmbedder)
+
+    def test_EMBEDDING_PROVIDERがなければLLM_PROVIDERの埋め込みを作る(self) -> None:
+        embedder = create_embedder(
+            AgentSettings(llm_provider="gemini", gemini_api_key="gemini-fake")
+        )
+
+        assert isinstance(embedder, GeminiEmbedder)
