@@ -1,6 +1,13 @@
 """スレッド API エンドポイントのテスト"""
 
+from uuid import UUID
+
+import pytest
 from httpx import AsyncClient
+from py_models import ThreadDetail
+from quri_chat_core.domain.value_objects.source_document import SourceDocument
+
+from tests.conftest import FakeChatEngine, parse_sse_events
 
 
 class TestListThreads:
@@ -80,6 +87,48 @@ class TestGetThread:
         roles = [m["role"] for m in data["messages"]]
         assert "user" in roles
         assert "assistant" in roles
+
+
+class TestGetThreadCitations:
+    """GET /v1/threads/{thread_id} が返す引用"""
+
+    @pytest.fixture
+    def fake_engine(self) -> FakeChatEngine:
+        return FakeChatEngine(
+            citations=[
+                SourceDocument(
+                    source_type="material",
+                    media_type="application/pdf",
+                    title="NN 講義ノート",
+                    excerpt="パーセプトロンは最も単純なニューラルネットワークである。",
+                    material_id=UUID("550e8400-e29b-41d4-a716-446655440020"),
+                    page_number=3,
+                )
+            ]
+        )
+
+    async def test_ドキュメントを特定する欄は省略し契約の必須の欄はそろえて返す(
+        self, client: AsyncClient
+    ) -> None:
+        sse_response = await client.post(
+            "/v1/chat",
+            json={
+                "message": "パーセプトロンとは",
+                "request_token": "550e8400-e29b-41d4-a716-446655440000",
+            },
+        )
+        events = parse_sse_events(sse_response.text)
+        thread_id = next(e for e in events if e["type"] == "data-thread")["data"]["threadId"]
+
+        response = await client.get(f"/v1/threads/{thread_id}")
+
+        assert response.status_code == 200
+        thread = response.json()
+        ThreadDetail.model_validate(thread)
+        [citation] = [c for message in thread["messages"] for c in message["citations"]]
+        assert citation["material_id"] == "550e8400-e29b-41d4-a716-446655440020"
+        assert "document_id" not in citation
+        assert "document_locale" not in citation
 
 
 class TestPatchThread:
