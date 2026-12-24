@@ -50,8 +50,9 @@ def validate_settings(settings: AgentSettings) -> None:
     Raises:
         RuntimeError: 必須設定が未設定の場合
     """
-    if settings.llm_provider != "bedrock":
-        settings.require_api_key(settings.llm_provider)
+    for provider in (settings.llm_provider, settings.effective_embedding_provider):
+        if provider != "bedrock":
+            settings.require_api_key(provider)
     if not settings.answer_agent_model_name:
         raise RuntimeError(
             "ANSWER_AGENT_MODEL_NAME が設定されていません。\n"
