@@ -19,6 +19,7 @@ from evaluation.agreement import AgreementError, load_labels, measure_agreement
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
 from evaluation.comparison import ComparisonError, compare_runs
 from evaluation.judge import JudgeError, identify_judge, judge_run, read_searched_blocks
+from evaluation.lines import LineOutcome, LinesError, check_lines, load_lines, measure_side
 from evaluation.measurement import (
     RequestCounter,
     RequestCountingLlmProvider,
@@ -26,10 +27,19 @@ from evaluation.measurement import (
     measure_retrieval,
 )
 from evaluation.metrics import DIRECT_SEARCH_TOP_K, score_run
+from evaluation.record import (
+    AgreementRecord,
+    ComparisonRecord,
+    RecordError,
+    load_agreement_record,
+    save_record,
+)
 from evaluation.report import (
+    format_agreement_summary,
     format_agreement_table,
     format_breakdown_table,
     format_comparison_table,
+    format_lines_table,
     format_question_changes,
     format_run_table,
 )
@@ -99,6 +109,18 @@ def main(
             metavar="RUN_DIR",
             help=f"{description}の実行のディレクトリ（同じ設定で測ったもの）",
         )
+    compare_parser.add_argument(
+        "--agreement", type=Path, metavar="FILE", help="agreement の --json で書いた一致の記録"
+    )
+    compare_parser.add_argument(
+        "--lines",
+        type=Path,
+        metavar="FILE",
+        help="合格ライン（JSON）。後の実行が全部の線を満たせば 0、それ以外は 1 で終わる",
+    )
+    compare_parser.add_argument(
+        "--json", type=Path, metavar="FILE", help="数字、ID、ハッシュ、判定だけの記録を書く"
+    )
     judge_parser = commands.add_parser("judge", help="保存した回答を採点し、表を出す")
     judge_parser.add_argument("run_dirs", type=Path, nargs="+", metavar="RUN_DIR")
     judge_parser.add_argument("--judge", type=_parse_judge, required=True, help=_JUDGE_HELP)
@@ -107,14 +129,23 @@ def main(
         "--run", type=Path, nargs="+", required=True, metavar="RUN_DIR", help="採点した実行"
     )
     agreement_parser.add_argument("--labels", type=Path, required=True, help="人の判定（JSONL）")
+    agreement_parser.add_argument(
+        "--json", type=Path, metavar="FILE", help="compare の --agreement に渡す記録を書く"
+    )
     args = parser.parse_args(argv)
 
     try:
         match args.command:
             case "compare":
-                return _compare(args.before, args.after)
+                return _compare(
+                    args.before,
+                    args.after,
+                    agreement_path=args.agreement,
+                    lines_path=args.lines,
+                    json_path=args.json,
+                )
             case "agreement":
-                return _agreement(args.run, args.labels)
+                return _agreement(args.run, args.labels, json_path=args.json)
             case "judge":
                 settings = settings or _load_settings()
                 return _judge(
@@ -140,6 +171,8 @@ def main(
         ComparisonError,
         JudgeError,
         AgreementError,
+        LinesError,
+        RecordError,
         IndexNotFoundError,
         IndexSchemaMismatchError,
         IndexEmbeddingModelMismatchError,
@@ -300,17 +333,55 @@ def _report(run_dir: Path, run: Run) -> int:
     )
 
 
-def _compare(before_dirs: list[Path], after_dirs: list[Path]) -> int:
-    comparison = compare_runs(
-        before=[load_run(run_dir) for run_dir in before_dirs],
-        after=[load_run(run_dir) for run_dir in after_dirs],
+def _compare(
+    before_dirs: list[Path],
+    after_dirs: list[Path],
+    *,
+    agreement_path: Path | None,
+    lines_path: Path | None,
+    json_path: Path | None,
+) -> int:
+    lines = load_lines(lines_path) if lines_path else None
+    agreement = load_agreement_record(agreement_path) if agreement_path else None
+    before = [load_run(run_dir) for run_dir in before_dirs]
+    after = [load_run(run_dir) for run_dir in after_dirs]
+    comparison = compare_runs(before=before, after=after)
+    judgement = after[0].judgement
+    if agreement and not judgement:
+        raise AgreementError("採点していない実行です。先に judge で採点してください")
+    if agreement and judgement and agreement.judge != judgement.judge:
+        raise AgreementError("一致の記録と実行の採点で、採点器が違います")
+    side = measure_side(after)
+    line_results = (
+        check_lines(
+            side,
+            lines,
+            is_judge_usable=bool(
+                agreement and agreement.is_usable_for(after[0].manifest.model_name)
+            ),
+        )
+        if lines
+        else None
     )
     sections = (
         format_comparison_table(comparison),
+        format_agreement_summary(agreement, model_name=after[0].manifest.model_name)
+        if judgement
+        else "",
         format_breakdown_table(comparison),
         format_question_changes(comparison),
+        format_lines_table(side, line_results) if line_results else "",
     )
     print("\n\n".join(section for section in sections if section))
+    if json_path:
+        save_record(
+            json_path,
+            ComparisonRecord.from_comparison(
+                comparison, before=before, after=after, lines=line_results, agreement=agreement
+            ),
+        )
+    if line_results:
+        return int(any(one.outcome is not LineOutcome.MET for one in line_results))
     return int(
         any(
             side.failed_question_count or side.failed_search_count or side.failed_judgement_count
@@ -319,9 +390,12 @@ def _compare(before_dirs: list[Path], after_dirs: list[Path]) -> int:
     )
 
 
-def _agreement(run_dirs: list[Path], labels_path: Path) -> int:
+def _agreement(run_dirs: list[Path], labels_path: Path, *, json_path: Path | None) -> int:
     runs = [load_run(run_dir) for run_dir in run_dirs]
-    print(format_agreement_table(measure_agreement(runs, load_labels(labels_path))))
+    report = measure_agreement(runs, load_labels(labels_path))
+    print(format_agreement_table(report))
+    if json_path:
+        save_record(json_path, AgreementRecord.from_report(report))
     return 0
 
 

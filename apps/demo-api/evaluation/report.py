@@ -2,8 +2,9 @@
 
 import statistics
 from collections import Counter
+from collections.abc import Sequence
 
-from evaluation.agreement import Agreement, AgreementReport
+from evaluation.agreement import RECOMMENDED_HUMAN_FAIL_COUNT, Agreement, AgreementReport
 from evaluation.breakdown import PassRate
 from evaluation.cases import CaseKind
 from evaluation.comparison import (
@@ -14,8 +15,10 @@ from evaluation.comparison import (
     RunsComparison,
 )
 from evaluation.estimates import Interval, percentile_95
-from evaluation.metrics import Metric, RunScore, Unit
+from evaluation.lines import LINE_GOALS, GradedGroup, LineOutcome, LineResult, SideMeasurements
+from evaluation.metrics import Goal, Metric, RunScore, Unit
 from evaluation.prices import MODEL_PRICES
+from evaluation.record import AgreementRecord
 from evaluation.run_store import Judge, Run, RunJudgement, RunManifest
 
 _NOT_AVAILABLE = "-"
@@ -148,26 +151,139 @@ def format_agreement_table(report: AgreementReport) -> str:
         "| 基準 | 回答のモデル | ラベルの数 | 人の不合格 | 不合格の再現率 | κ | 採点できなかった回答 | 改善の根拠に |",
         "|---|---|---|---|---|---|---|---|",
     ]
-    for one in (report.correctness, report.faithfulness):
+    criteria = [one for one in (report.correctness, report.faithfulness) if one]
+    for one in criteria:
         usable = "使える" if one.overall.is_usable else "使えない"
         lines.append(_agreement_row(one.criterion, "全体", one.overall, usable))
         lines.extend(
             _agreement_row(one.criterion, model_name, agreement, _NOT_AVAILABLE)
             for model_name, agreement in one.by_model.items()
         )
+    lines.append("")
+    lines.extend(f"{one.criterion}: {_format_agreement_details(one.overall)}" for one in criteria)
     return "\n".join(lines)
 
 
-def _agreement_row(criterion: str, model_name: str, agreement: Agreement, usable: str) -> str:
-    fail_recall = (
-        _NOT_AVAILABLE
-        if agreement.fail_recall is None
-        else _format_value(agreement.fail_recall, Unit.RATIO)
+def format_agreement_summary(record: AgreementRecord | None, *, model_name: str) -> str:
+    """正答率の隣に並べる、採点器と人の一致。record が None なら、一致の記録を渡していない"""
+    if record is None:
+        return "採点器と人の一致: 記録なし（正答率は暫定）"
+    if model_name not in record.labeled_model_names:
+        return "採点器と人の一致: 後の回答のモデルには人のラベルが無い（正答率を根拠にしない）"
+    agreement = record.correctness
+    usable = "基準に届いた" if agreement.is_usable else "基準に届かない（正答率を根拠にしない）"
+    return (
+        f"採点器と人の一致: {usable}。ラベル {agreement.label_count} 件、"
+        f"不合格の再現率 {_format_ratio(agreement.fail_recall)}、κ {_format_kappa(agreement)}、"
+        f"{_format_agreement_details(agreement)}"
     )
-    kappa = _NOT_AVAILABLE if agreement.kappa is None else f"{agreement.kappa:.2f}"
+
+
+def _format_agreement_details(agreement: Agreement) -> str:
+    note = (
+        ""
+        if agreement.has_enough_human_fails
+        else f"（目安の {RECOMMENDED_HUMAN_FAIL_COUNT} 件未満）"
+    )
+    return (
+        f"不合格の再現率の 95% 区間 {_format_interval(agreement.fail_recall_interval)}、"
+        f"合格を通した割合 {_format_ratio(agreement.pass_recall)}、"
+        f"一致率 {_format_ratio(agreement.match_rate)}、"
+        f"人の不合格 {agreement.human_fail_count} 件{note}"
+    )
+
+
+def _format_kappa(agreement: Agreement) -> str:
+    return _NOT_AVAILABLE if agreement.kappa is None else f"{agreement.kappa:.2f}"
+
+
+def format_lines_table(side: SideMeasurements, results: Sequence[LineResult]) -> str:
+    cited = side.cited_without_answer
+    answered = f"回答 {side.answer_count} 件、失敗 {side.failed_answer_count} 件"
+    rows = {
+        "answerable_pass_rate": (
+            "後だけの、答えがある質問の正答率",
+            Unit.RATIO,
+            _format_group(side.answerable),
+        ),
+        "unanswerable_pass_rate": (
+            "後だけの、答えが無い質問の正答率",
+            Unit.RATIO,
+            _format_group(side.unanswerable),
+        ),
+        "cited_without_answer_questions": (
+            "出典を付けて答えた質問（答えが無い質問）",
+            Unit.COUNT,
+            f"{cited.question_count} 問のうち。回答では {cited.cited_answer_count}/"
+            f"{cited.answer_count} 件",
+        ),
+        "completed_p95_s": ("完了までの 95 パーセンタイル", Unit.SECONDS, answered),
+        "mean_cost_usd": (
+            "1 質問あたりの費用の平均",
+            Unit.USD,
+            "単価の表に無いモデル" if side.mean_cost_usd is None else answered,
+        ),
+    }
+
+    def row(result: LineResult) -> str:
+        label, unit, detail = rows[result.name]
+        line = _format_line_value(result.line, unit)
+        measured = (
+            _NOT_AVAILABLE if result.measured is None else _format_line_value(result.measured, unit)
+        )
+        if measured == line and result.measured != result.line:
+            measured = _format_unrounded(result.measured, unit)
+        direction = "以上" if LINE_GOALS[result.name] is Goal.INCREASE else "以下"
+        return f"| {label} | {measured}（{detail}） | {line} {direction} | {result.outcome.value} |"
+
+    is_met = all(result.outcome is LineOutcome.MET for result in results)
+    return "\n".join(
+        [
+            "数え方: 後の実行だけ。正答率は、後のすべての回で合否が決まった質問で、"
+            "回答の失敗を不合格に数える。時間と費用は回答できた分",
+            "",
+            "| 合格ライン | 実測 | 線 | 判定 |",
+            "|---|---|---|---|",
+            *map(row, results),
+            "",
+            f"合格ライン: {'全部の線を満たした' if is_met else '満たしていない線か、判定できない線がある'}",
+        ]
+    )
+
+
+def _format_group(group: GradedGroup) -> str:
+    return (
+        f"{group.passed_answer_count}/{group.answer_count} 回答、{group.question_count} 問、"
+        f"95% 区間 {_format_interval(group.interval)}、"
+        f"採点できずに外した質問 {group.ungraded_question_count} 問"
+    )
+
+
+def _format_line_value(value: float, unit: Unit) -> str:
+    return f"{value:g} 問" if unit is Unit.COUNT else _format_value(value, unit)
+
+
+def _format_unrounded(value: float, unit: Unit) -> str:
+    match unit:
+        case Unit.RATIO:
+            return f"{value * 100:.10g}%"
+        case Unit.COUNT:
+            return f"{value:.10g} 問"
+        case Unit.SECONDS:
+            return f"{value:.10g} 秒"
+        case Unit.USD:
+            return f"${value:.10g}"
+
+
+def _format_ratio(ratio: float | None) -> str:
+    return _NOT_AVAILABLE if ratio is None else _format_value(ratio, Unit.RATIO)
+
+
+def _agreement_row(criterion: str, model_name: str, agreement: Agreement, usable: str) -> str:
     return (
         f"| {criterion} | {model_name} | {agreement.label_count} | {agreement.human_fail_count} "
-        f"| {fail_recall} | {kappa} | {agreement.unjudged_count} | {usable} |"
+        f"| {_format_ratio(agreement.fail_recall)} | {_format_kappa(agreement)} "
+        f"| {agreement.unjudged_count} | {usable} |"
     )
 
 

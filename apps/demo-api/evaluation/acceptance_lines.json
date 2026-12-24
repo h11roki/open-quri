@@ -1,0 +1,7 @@
+{
+  "answerable_pass_rate": 0.7,
+  "unanswerable_pass_rate": 0.8,
+  "cited_without_answer_questions": 0,
+  "completed_p95_s": 10,
+  "mean_cost_usd": 0.001
+}

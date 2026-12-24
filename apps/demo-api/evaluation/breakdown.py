@@ -32,6 +32,10 @@ class QuestionOutcome:
         return self.passed_count + self.rejected_count + self.unanswered_count + self.ungraded_count
 
     @property
+    def is_answerable(self) -> bool:
+        return self.kind not in _UNANSWERABLE_KINDS
+
+    @property
     def is_mostly_passed(self) -> bool:
         return self.passed_count * 2 > self.run_count
 
@@ -89,11 +93,11 @@ class CorrectnessBreakdown:
 
     @cached_property
     def answerable(self) -> PassRate:
-        return _pass_rate([one for one in self.outcomes if one.kind not in _UNANSWERABLE_KINDS])
+        return _pass_rate([one for one in self.outcomes if one.is_answerable])
 
     @cached_property
     def unanswerable(self) -> PassRate:
-        return _pass_rate([one for one in self.outcomes if one.kind in _UNANSWERABLE_KINDS])
+        return _pass_rate([one for one in self.outcomes if not one.is_answerable])
 
     @cached_property
     def by_kind(self) -> dict[CaseKind, PassRate]:
@@ -144,11 +148,16 @@ def break_down(
         )
         if outcomes
         else (),
-        interval=bootstrap_mean([one.passed_count / one.run_count for one in outcomes])
-        if len(outcomes) > 1
-        else None,
+        interval=outcomes_interval(outcomes),
         evidence=_count_evidence_outcomes(runs, frozenset(case_ids)),
     )
+
+
+def outcomes_interval(outcomes: Sequence[QuestionOutcome]) -> Interval | None:
+    """正答率の 95% 区間。質問が 1 件以下なら None"""
+    if len(outcomes) < 2:
+        return None
+    return bootstrap_mean([one.passed_count / one.run_count for one in outcomes])
 
 
 def count_cited_without_answer(runs: Sequence[Run]) -> CitedWithoutAnswer:

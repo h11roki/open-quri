@@ -19,9 +19,9 @@ from evaluation.estimates import Interval, bootstrap_mean
 from evaluation.metrics import CORRECTNESS_LABEL, Goal, Metric, RunScore, Unit, score_run
 from evaluation.run_store import Answered, Judge, Run, RunManifest
 
-_REQUIRED_RUN_COUNT = 3
+REQUIRED_RUN_COUNT = 3
 _MINIMUM_QUESTION_COUNT = 30
-_REQUIRED_QUESTION_PERCENT = 90
+REQUIRED_QUESTION_PERCENT = 90
 ACCEPTED_CORRECTNESS_DROP = 0.10
 
 
@@ -148,7 +148,7 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
     after_scores = [_score_with_citable(run, citable) for run in after]
     question_count = len(before[0].cases)
     required_question_count = max(
-        _MINIMUM_QUESTION_COUNT, math.ceil(question_count * _REQUIRED_QUESTION_PERCENT / 100)
+        _MINIMUM_QUESTION_COUNT, math.ceil(question_count * REQUIRED_QUESTION_PERCENT / 100)
     )
     results_by_question = zip(*(run.results for run in (*before, *after)), strict=True)
     metrics = tuple(
@@ -305,7 +305,7 @@ def _decidable_interval(
     """回と質問の数が足りていれば、差の区間を返す"""
     if paired is None or paired.question_count < required_question_count:
         return None
-    if min(len(paired.before_run_means), len(paired.after_run_means)) < _REQUIRED_RUN_COUNT:
+    if min(len(paired.before_run_means), len(paired.after_run_means)) < REQUIRED_RUN_COUNT:
         return None
     return paired.interval
 
