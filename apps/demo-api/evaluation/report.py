@@ -136,7 +136,7 @@ def format_question_changes(comparison: RunsComparison) -> str:
             )
         ),
         "",
-        f"見分けられる差の下限（正答率の差の 95% 区間の半分の幅）: {visible}",
+        f"見分けられる差の下限（正答率の差の 95% 区間の半分の幅。目安で、判定は上の表が優先）: {visible}",
     ]
     return "\n".join(lines)
 
@@ -264,12 +264,18 @@ def _format_points(ratio: float) -> str:
 
 def _format_change(change: QuestionChange) -> str:
     before, after = change.before, change.after
+
+    def transition(before_count: int, after_count: int) -> str:
+        if before.run_count == after.run_count:
+            return f"{before_count}→{after_count}"
+        return f"{before_count}/{before.run_count}→{after_count}/{after.run_count}"
+
     unanswered = (
-        f"、失敗 {before.unanswered_count}→{after.unanswered_count}"
+        f"、失敗 {transition(before.unanswered_count, after.unanswered_count)}"
         if before.unanswered_count or after.unanswered_count
         else ""
     )
-    return f"{change.case_id}({before.passed_count}→{after.passed_count}{unanswered})"
+    return f"{change.case_id}({transition(before.passed_count, after.passed_count)}{unanswered})"
 
 
 def _format_temperature(manifest: RunManifest) -> str:
@@ -283,12 +289,12 @@ def _format_temperature(manifest: RunManifest) -> str:
 
 
 def _quality_lines(comparison: RunsComparison) -> list[str]:
-    if comparison.quality is None:
+    if comparison.correctness is None:
         return ["採点: なし"]
     return [
-        _format_judge(comparison.quality.judge),
+        _format_judge(comparison.correctness.quality.judge),
         f"品質（正答率の差の 95% 区間の下限が "
-        f"-{ACCEPTED_CORRECTNESS_DROP * 100:.0f} ポイントより上か）: {comparison.quality.verdict.value}",
+        f"-{ACCEPTED_CORRECTNESS_DROP * 100:.0f} ポイントより上か）: {comparison.correctness.quality.verdict.value}",
         "正答率と品質の判定は、agreement の基準に届いた採点器のときだけ根拠に使う",
     ]
 

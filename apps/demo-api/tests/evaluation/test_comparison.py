@@ -327,27 +327,21 @@ def test_正答率は大きいほど良いとして判定し品質を保った�
 
     assert _metric(comparison, "正答率").verdict is verdict
     assert _metric(comparison, "根拠への忠実さ").verdict is Verdict.NOT_PRIMARY
-    assert comparison.quality == Quality(JUDGE, quality)
+    assert comparison.correctness.quality == Quality(JUDGE, quality)
 
 
 def test_確かな悪化でも下限が10ポイント以内なら品質を保ったと出す() -> None:
     comparison = _compare_wrong_counts(10, 22, question_count=400)
 
     assert _metric(comparison, "正答率").verdict is Verdict.WORSENED
-    assert comparison.quality == Quality(JUDGE, QualityVerdict.KEPT)
+    assert comparison.correctness.quality == Quality(JUDGE, QualityVerdict.KEPT)
 
 
 def test_質問が足りなければ品質を保ったかも判定しない() -> None:
     comparison = _compare_wrong_counts(1, 1, question_count=29)
 
     assert _metric(comparison, "正答率").verdict is Verdict.UNDECIDABLE
-    assert comparison.quality == Quality(JUDGE, QualityVerdict.UNDECIDABLE)
-
-
-def test_採点していない実行どうしの比較には品質の判定が無い() -> None:
-    comparison = compare_runs(before=_before({"a": 1.0}), after=_after({"a": 1.0}))
-
-    assert comparison.quality is None
+    assert comparison.correctness.quality == Quality(JUDGE, QualityVerdict.UNDECIDABLE)
 
 
 @pytest.mark.parametrize(
@@ -452,5 +446,20 @@ def test_見分けられる差の下限は正答率の差の区間の半分の�
     )
 
 
-def test_採点していない比較には正答率の内訳が無い() -> None:
+def test_採点していない比較には品質の判定も正答率の内訳も無い() -> None:
     assert compare_runs(before=_before({"a": 1.0}), after=_after({"a": 1.0})).correctness is None
+
+
+@pytest.mark.parametrize(
+    ("after_wrong_count", "question_count"),
+    [
+        pytest.param(10, 60, id="どの質問も変わらず区間の幅が0"),
+        pytest.param(5, 29, id="質問が足りず差を判定できない"),
+    ],
+)
+def test_差を判定できないか幅が0なら見分けられる差の下限を出さない(
+    after_wrong_count: int, question_count: int
+) -> None:
+    comparison = _compare_wrong_counts(10, after_wrong_count, question_count=question_count)
+
+    assert comparison.correctness.smallest_visible_difference is None

@@ -111,9 +111,10 @@ class CorrectnessComparison:
     """前後のすべての回で合否が決まった質問だけの、正答率の内訳と、合否が変わった質問
 
     ungraded_case_ids は、採点できなかった回があって外した質問。
-    smallest_visible_difference は、比べられる質問が 1 件以下なら None。
+    smallest_visible_difference は、差を判定できないか、区間の幅が 0 で見積もれなければ None。
     """
 
+    quality: Quality
     before: CorrectnessBreakdown
     after: CorrectnessBreakdown
     worsened: tuple[QuestionChange, ...]
@@ -124,7 +125,7 @@ class CorrectnessComparison:
 
 @dataclass(frozen=True)
 class RunsComparison:
-    """quality と correctness は、採点していない実行どうしの比較では None"""
+    """correctness は、採点していない実行どうしの比較では None"""
 
     question_count: int
     always_answered_question_count: int
@@ -132,7 +133,6 @@ class RunsComparison:
     before: SideSummary
     after: SideSummary
     metrics: tuple[MetricComparison, ...]
-    quality: Quality | None
     correctness: CorrectnessComparison | None
 
 
@@ -169,10 +169,15 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
         metrics=metrics,
-        quality=_decide_quality(judgement.judge, metrics, required_question_count)
+        correctness=_compare_correctness(
+            before,
+            after,
+            judge=judgement.judge,
+            paired=next(one.paired for one in metrics if one.label == CORRECTNESS_LABEL),
+            required_question_count=required_question_count,
+        )
         if (judgement := before[0].judgement)
         else None,
-        correctness=_compare_correctness(before, after, metrics) if judgement else None,
     )
 
 
@@ -219,7 +224,12 @@ def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
 
 
 def _compare_correctness(
-    before: Sequence[Run], after: Sequence[Run], metrics: Sequence[MetricComparison]
+    before: Sequence[Run],
+    after: Sequence[Run],
+    *,
+    judge: Judge,
+    paired: PairedMeans | None,
+    required_question_count: int,
 ) -> CorrectnessComparison:
     ungraded = frozenset(
         outcome.case_id
@@ -233,21 +243,16 @@ def _compare_correctness(
         for one, other in zip(before_breakdown.outcomes, after_breakdown.outcomes, strict=True)
         if one.is_mostly_passed is not other.is_mostly_passed
     ]
-    paired = _correctness_of(metrics).paired
+    interval = _decidable_interval(paired, required_question_count)
     return CorrectnessComparison(
+        quality=Quality(judge=judge, verdict=_decide_quality(interval)),
         before=before_breakdown,
         after=after_breakdown,
         worsened=tuple(change for change in changes if change.before.is_mostly_passed),
         improved=tuple(change for change in changes if change.after.is_mostly_passed),
         ungraded_case_ids=tuple(case.id for case in before[0].cases if case.id in ungraded),
-        smallest_visible_difference=paired.interval.half_width
-        if paired and paired.interval
-        else None,
+        smallest_visible_difference=(interval.half_width or None) if interval else None,
     )
-
-
-def _correctness_of(metrics: Sequence[MetricComparison]) -> MetricComparison:
-    return next(metric for metric in metrics if metric.label == CORRECTNESS_LABEL)
 
 
 def _compare_metric(
@@ -322,14 +327,9 @@ def _decide(
     return Verdict.IMPROVED if increased is (goal is Goal.INCREASE) else Verdict.WORSENED
 
 
-def _decide_quality(
-    judge: Judge, metrics: Sequence[MetricComparison], required_question_count: int
-) -> Quality:
-    interval = _decidable_interval(_correctness_of(metrics).paired, required_question_count)
+def _decide_quality(interval: Interval | None) -> QualityVerdict:
     if interval is None:
-        verdict = QualityVerdict.UNDECIDABLE
-    elif interval.lower > -ACCEPTED_CORRECTNESS_DROP:
-        verdict = QualityVerdict.KEPT
-    else:
-        verdict = QualityVerdict.NOT_SHOWN
-    return Quality(judge=judge, verdict=verdict)
+        return QualityVerdict.UNDECIDABLE
+    if interval.lower > -ACCEPTED_CORRECTNESS_DROP:
+        return QualityVerdict.KEPT
+    return QualityVerdict.NOT_SHOWN

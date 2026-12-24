@@ -258,3 +258,13 @@ def test_内訳に前後の温度を出し記録が無い実行と区別する(
     table = format_breakdown_table(compare_runs(before=[before], after=[after]))
 
     assert f"回答のモデルの温度: 前 記録なし、後 {expected}" in table
+
+
+def test_前後で回の数が違うときは合格した回数に回の数を添える() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    comparison = compare_runs(
+        before=_graded_runs(0, (ok, ok, ok)),
+        after=_graded_runs(1, (ok, ok, ok), (ng, ok, ok), (FAILED, ok, ok)),
+    )
+
+    assert "| a(1/1→1/3、失敗 0/1→1/3) |" in format_question_changes(comparison)
