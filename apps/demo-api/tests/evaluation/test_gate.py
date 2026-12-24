@@ -321,7 +321,9 @@ def test_採点できない質問が多くて比べられなければ止める()
 
     record = make_record(after=after)
     rewritten = GateRecord.model_validate_json(
-        record.model_dump_json().replace("判定できない", "差があるとは言えない")
+        record.model_dump_json().replace(
+            '"verdict":"判定できない"', '"verdict":"差があるとは言えない"'
+        )
     )
 
     assert "正答率の差を判定できない" in _stops(record)
