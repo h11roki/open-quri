@@ -67,7 +67,7 @@ def decide_gate(record: GateRecord, *, policy: GatePolicy, floor: AcceptanceLine
     return GateDecision(
         findings=(
             *regression,
-            *_check_samemeasured_conditions(record.regression, record.full_set),
+            *_check_same_conditions(record.regression, record.full_set),
             *_check_sides(record.full_set.comparison, policy),
             *_check_correctness(record.full_set.comparison, policy),
             *_check_floor(floor_results),
@@ -140,7 +140,7 @@ def _find_side_problems(side: SideRecord, policy: GatePolicy) -> Iterator[str]:
         yield "調整用の評価セットと違う質問で測っている"
 
 
-def _check_samemeasured_conditions(
+def _check_same_conditions(
     regression: RegressionRecord, full_set: FullSetRecord
 ) -> Iterator[Finding]:
     before, after = full_set.comparison.before, full_set.comparison.after
