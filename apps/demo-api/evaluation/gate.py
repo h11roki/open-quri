@@ -86,7 +86,10 @@ def find_judge_problem(comparison: ComparisonRecord) -> str | None:
     if agreement is None or agreement.judge != after.judge:
         return "採点に使った採点器の、人との一致の記録が無い。--agreement を付けて記録を書き直す"
     if not agreement.correctness.is_usable:
-        return "採点器と人の一致が基準に届いていない。採点器を直し、新しい人のラベルで照合し直す"
+        return (
+            "採点器と人の一致が基準に届いていない。人のラベルが足りなければ足す。"
+            "採点器を直したら、新しい人のラベルで照合し直す"
+        )
     if not agreement.is_usable_for(after.model_name):
         return (
             f"後の回答のモデル（{after.model_name}）に、人のラベルが無い。"

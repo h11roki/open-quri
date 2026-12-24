@@ -321,6 +321,22 @@ def test_前の状態へ戻すと人との一致の記録が消えるなら_注�
     assert "状態へ戻す変更" in restored
 
 
+def test_前の状態へ戻すと採点器が基準に届かない記録になるなら_注意を出す(
+    repo: Repo, base: str
+) -> None:
+    weak = with_agreement(passing_record(), WEAK_AGREEMENT)
+
+    unconfirmed, restored = _restoring_cautions(
+        repo,
+        restored=_record(repo, before=base, after=base, record=weak),
+        current=_record(repo, before=base, after=base),
+    )
+
+    assert "戻す先の記録では、採点器を人と照合できていない" in unconfirmed
+    assert "一致が基準に届いていない" in unconfirmed
+    assert "状態へ戻す変更" in restored
+
+
 def test_コードだけを戻して記録を戻さない変更は止める(repo: Repo, base: str) -> None:
     code = repo.commit({ENGINE: "top_k = 1\n"})
     merged = repo.commit({RECORD: _record(repo, before=base, after=code)})

@@ -197,6 +197,10 @@ def _find_judge_changes_by_restoring(before: _Snapshot, after: _Snapshot) -> Ite
         yield _caution(
             "人との一致の記録が消える。次に答えを変える PR では、--agreement を付けて記録を書く"
         )
+    elif is_judge_confirmed(current_comparison) and (
+        judge_problem := find_judge_problem(restored_comparison)
+    ):
+        yield _caution(f"戻す先の記録では、採点器を人と照合できていない。{judge_problem}")
 
 
 def _read_record(snapshot: _Snapshot) -> GateRecord | None:
