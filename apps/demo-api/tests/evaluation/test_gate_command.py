@@ -12,6 +12,7 @@ from evaluation.__main__ import has_uncommitted_changes, main
 from evaluation.gate import decide_gate
 from evaluation.gate_record import parse_gate_record
 from evaluation.gate_report import format_gate_report
+from evaluation.record import save_record
 from evaluation.run_store import (
     Grade,
     Run,
@@ -22,7 +23,15 @@ from evaluation.run_store import (
 )
 from src.config import AgentSettings
 from tests.evaluation.conftest import FakeLlmProvider, make_searching_model
-from tests.evaluation.test_gate import FLOOR, POLICY, full_runs, passing_record, regression_runs
+from tests.evaluation.test_gate import (
+    AGREEMENT,
+    FLOOR,
+    JUDGE,
+    POLICY,
+    full_runs,
+    passing_record,
+    regression_runs,
+)
 
 HEAD = subprocess.run(
     ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True
@@ -53,6 +62,7 @@ def _gate(
     after: Sequence[Run] | None = None,
     has_full_set: bool = True,
     regression_manifest: Mapping[str, object] | None = None,
+    options: Sequence[str] = (),
 ) -> int:
     policy, floor = tmp_path / "policy.json", tmp_path / "floor.json"
     policy.write_text(POLICY.model_dump_json(), encoding="utf-8")
@@ -78,6 +88,7 @@ def _gate(
                 **(regression_manifest or {}),
             ),
             *full_set,
+            *options,
         ]
     )
 
@@ -274,3 +285,14 @@ def test_記録の文字に改行や見出しがあっても_報告の行を増�
     assert [line for line in report.splitlines() if line.startswith(("## ", "::"))] == [
         "## 品質ゲート: 止める"
     ]
+
+
+def test_違う採点器の一致の記録を渡すと断る(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = JUDGE.model_copy(update={"prompt_sha256": "other"})
+    path = tmp_path / "agreement.json"
+    save_record(path, AGREEMENT.model_copy(update={"judge": other}))
+
+    assert _gate(tmp_path, options=["--agreement", str(path)]) == 1
+    assert "採点器が違います" in capsys.readouterr().err

@@ -6,20 +6,34 @@ CI では、マージ先のこのコードを動かす。PR の中身は git か
 import hashlib
 import json
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from evaluation.gate import Finding, GateDecision, Severity, Stage, decide_gate
+from evaluation.gate import (
+    Finding,
+    GateDecision,
+    Severity,
+    Stage,
+    decide_gate,
+    is_judge_confirmed,
+)
 from evaluation.gate_policy import GatePolicy, find_loosened_lines, find_loosened_policy
 from evaluation.gate_record import GateRecord, GateRecordError, parse_gate_record
+from evaluation.judge import identify_judge
 from evaluation.lines import AcceptanceLines
 
 _ANSWER_PATHS = ("packages/chat-core/src/", "apps/demo-api/src/")
+_DEPENDENCY_PATHS = (
+    "uv.lock",
+    "packages/chat-core/pyproject.toml",
+    "apps/demo-api/pyproject.toml",
+)
 _UNMEASURED_PATH = "apps/demo-api/src/presentation/"
 _EVALUATION_PATH = "apps/demo-api/evaluation/"
 RECORD_PATH = f"{_EVALUATION_PATH}gate_record.json"
@@ -130,19 +144,27 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
     findings = [
         *(_check_ruler_separated(before, after) if is_answer_changed else ()),
         *_check_guarded_files(before, after),
+        *_check_dependencies(before, after),
     ]
     is_record_changed = before.entries.get(RECORD_PATH) != after.entries.get(RECORD_PATH)
     if not is_answer_changed and not is_record_changed:
         return CheckedChange(record=None, decision=GateDecision(findings=tuple(findings)))
-    if _passed_on_base(before, after):
-        findings.append(
-            Finding(
+    match _find_past_state(before, after):
+        case _PastState.PASSED:
+            restored = Finding(
                 Severity.CAUTION,
                 Stage.CHECK,
                 "main で前に通った状態へ戻す変更なので、測り直しを求めない",
             )
-        )
-        return CheckedChange(record=None, decision=GateDecision(findings=tuple(findings)))
+            return CheckedChange(record=None, decision=GateDecision(findings=(*findings, restored)))
+        case _PastState.REVERTED:
+            findings.append(
+                Finding(
+                    Severity.STOP,
+                    Stage.CHECK,
+                    "main から戻された変更を、同じ記録のまま入れ直している。測り直す",
+                )
+            )
     checked = _check_record(before, after)
     return CheckedChange(
         record=checked.record,
@@ -171,16 +193,40 @@ def _check_record(before: _Snapshot, after: _Snapshot) -> CheckedChange:
         decision = _decide_with_lines_of(before, record)
     except ValidationError as e:
         return _stopped(f"マージ先の gate_policy.json か floor_lines.json を読めない: {e}")
-    if record.full_set and record.full_set.before_fingerprint != before.fingerprint:
-        stale = Finding(
-            Severity.STOP,
-            Stage.CHECK,
-            "変更前の測定が、マージ先のコードのものではない。マージ先を取り込んで測り直す",
+    outdated = tuple(
+        Finding(Severity.STOP, Stage.CHECK, message) for message in _find_outdated(record, before)
+    )
+    return CheckedChange(
+        record=record,
+        decision=GateDecision(
+            findings=(*outdated, *decision.findings), floor_results=decision.floor_results
+        ),
+    )
+
+
+def _find_outdated(record: GateRecord, before: _Snapshot) -> Iterator[str]:
+    """マージ先と違う条件で測った記録。CI ではこのコードがマージ先のものなので、採点器の版を比べられる"""
+    if record.full_set is None:
+        return
+    if record.full_set.before_fingerprint != before.fingerprint:
+        yield "変更前の測定が、マージ先のコードのものではない。マージ先を取り込んで測り直す"
+    comparison = record.full_set.comparison
+    judge = comparison.after.judge
+    if judge and judge != identify_judge(provider=judge.provider, model_name=judge.model_name):
+        yield "採点器の版が、マージ先のものと違う。採点し直す"
+    try:
+        base_record = parse_gate_record(before.read(RECORD_PATH) or "")
+    except GateRecordError:
+        return
+    if (
+        base_record.full_set
+        and is_judge_confirmed(base_record.full_set.comparison)
+        and not is_judge_confirmed(comparison)
+    ):
+        yield (
+            "採点器と人の一致の記録が無くなった。マージ先では確かめてあるので、"
+            "--agreement を付けて記録を書き直す"
         )
-        decision = GateDecision(
-            findings=(stale, *decision.findings), floor_results=decision.floor_results
-        )
-    return CheckedChange(record=record, decision=decision)
 
 
 def _decide_with_lines_of(snapshot: _Snapshot, record: GateRecord) -> GateDecision:
@@ -241,24 +287,57 @@ def _parse_values(text: str | None) -> dict[str, Any] | None:
     return values if isinstance(values, dict) else None
 
 
-def _passed_on_base(before: _Snapshot, after: _Snapshot) -> bool:
-    """記録とコードの組が、マージ先に前にあり、そのときの線で通っていたか
+def _check_dependencies(before: _Snapshot, after: _Snapshot) -> list[Finding]:
+    changed = [
+        path for path in _DEPENDENCY_PATHS if before.entries.get(path) != after.entries.get(path)
+    ]
+    if not changed:
+        return []
+    return [
+        Finding(
+            Severity.CAUTION,
+            Stage.CHECK,
+            f"依存を変えている。答えが変わりうるが、照合では分からない: {'、'.join(changed)}",
+        )
+    ]
 
-    ブランチの途中のコミットは数えない。今の線で判定しないのは、線を上げたあとも戻せるようにするため。
+
+class _PastState(Enum):
+    PASSED = "前に通った"
+    REVERTED = "main から戻された"
+
+
+def _find_past_state(before: _Snapshot, after: _Snapshot) -> _PastState | None:
+    """記録とコードの組が、マージ先に前にあったか。ブランチの途中のコミットは数えない
+
+    その前と後の両方に同じ組があれば、入れたあとに戻された変更とみなす。通ったかは、そのときの線で
+    判定する。今の線で判定すると、線を上げたあとに戻せなくなる。
     """
-    entry = after.entries.get(RECORD_PATH)
     commits = _git(
         before.repo, "rev-list", "--first-parent", before.commit, "--", f":/{RECORD_PATH}"
     ).split()
-    for past in (_Snapshot(before.repo, commit) for commit in commits):
-        if past.entries.get(RECORD_PATH) != entry or past.fingerprint != after.fingerprint:
-            continue
-        try:
-            record = parse_gate_record(after.read(RECORD_PATH) or "")
-            return _decide_with_lines_of(past, record).is_passed
-        except (GateRecordError, ValidationError):
-            return False
-    return False
+    snapshots = [_Snapshot(before.repo, commit) for commit in commits]
+    states = [(one.entries.get(RECORD_PATH), one.fingerprint) for one in snapshots]
+    target = (after.entries.get(RECORD_PATH), after.fingerprint)
+    if target not in states:
+        return None
+    latest = states.index(target)
+    if set(states[:latest]) & set(states[latest + 1 :]) - {target}:
+        return _PastState.REVERTED
+    has_passed = any(
+        _passed_with_own_lines(snapshot)
+        for snapshot, state in zip(snapshots, states, strict=True)
+        if state == target
+    )
+    return _PastState.PASSED if has_passed else None
+
+
+def _passed_with_own_lines(snapshot: _Snapshot) -> bool:
+    try:
+        record = parse_gate_record(snapshot.read(RECORD_PATH) or "")
+        return _decide_with_lines_of(snapshot, record).is_passed
+    except (GateRecordError, ValidationError):
+        return False
 
 
 def _git(repo: Path, *args: str) -> str:

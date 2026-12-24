@@ -20,11 +20,12 @@ from evaluation.gate_record import (
     RegressionRecord,
     RegressionRule,
 )
+from evaluation.judge import identify_judge
 from evaluation.lines import AcceptanceLines, measure_side
 from evaluation.record import AgreementRecord, ComparisonRecord, SideRecord
 from evaluation.run_store import Answered, Failed, Grade, Run
 from tests.evaluation.conftest import (
-    JUDGE,
+    JUDGE_MODEL_NAME,
     MODEL_NAME,
     answerable,
     answered,
@@ -39,6 +40,7 @@ CASES = (
     *(answerable(f"a{index}", {1}) for index in range(20)),
     *(unanswerable(f"n{index}") for index in range(20)),
 )
+JUDGE = identify_judge(provider="bedrock", model_name=JUDGE_MODEL_NAME)
 REGRESSION_IDS = ("a0", "a1", "n0")
 POLICY = GatePolicy(cases_sha256="cases", case_count=40, regression_case_ids=REGRESSION_IDS)
 FLOOR = AcceptanceLines(
@@ -93,7 +95,8 @@ def make_run(
                 one.case_id: (grades.get(one.case_id, Grade.PASS), Grade.PASS)
                 for one in results
                 if isinstance(one.chat, Answered)
-            }
+            },
+            judge=JUDGE,
         ),
         started_at=STARTED_AT + timedelta(hours=position),
         citable_evidence=frozenset({block(1)}),
@@ -380,6 +383,19 @@ def test_採点器が未確認でも_出典の下限では止める() -> None:
     assert "cited_without_answer_questions" in _stops(make_record(after=after, agreement=None))
 
 
+def test_採点できず実測の無い下限があれば_ほかが足りていても止める() -> None:
+    cases = (*(answerable(f"a{index}", {1}) for index in range(38)), *CASES[20:22])
+    ungraded = {"n0": None, "n1": None}
+    before, after = (
+        [make_run(cases, first + position, grades=ungraded) for position in range(3)]
+        for first in (0, 10)
+    )
+
+    stops = _stops(make_record(before=before, after=after))
+
+    assert "絶対の下限を判定できない: unanswerable_pass_rate（実測 -" in stops
+
+
 def test_単価の無いモデルでは_測り直しでなく単価を足すよう案内する() -> None:
     model = {"model_name": "unknown"}
     cases = [case for case in CASES if case.id in REGRESSION_IDS]
@@ -475,4 +491,16 @@ def test_数の合わない退行ケースの記録は作れない(overrides: Ca
             fingerprint="head",
             side=record.side,
             cases=tuple(RegressionCaseRecord(**one) for one in (overrides(first), *others)),
+        )
+
+
+def test_1回も測っていない退行ケースの記録は作れない() -> None:
+    record = passing_record().regression
+    empty = {"passed_count": 0, "failed_count": 0, "undecided_count": 0}
+
+    with pytest.raises(ValueError, match="1 回も測っていません"):
+        RegressionRecord(
+            fingerprint="head",
+            side=record.side.model_copy(update={"started_at": ()}),
+            cases=tuple(one.model_copy(update=empty) for one in record.cases),
         )

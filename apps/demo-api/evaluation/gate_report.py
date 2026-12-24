@@ -23,7 +23,7 @@ def format_gate_report(record: GateRecord | None, decision: GateDecision) -> str
             )
         )
     elif record is None:
-        sections.append("答えを決めるコードも記録も変わっていない。測り直しは要らない")
+        sections.append("答えを決めるコードも記録も変わっていないので、測り直しを求めない")
     if record:
         sections.append(_format_regression(record.regression))
         if record.full_set:

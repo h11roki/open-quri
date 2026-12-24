@@ -15,6 +15,7 @@ from evaluation.gate_record import GateRecord
 from evaluation.run_store import Grade
 from tests.evaluation.test_gate import (
     FLOOR,
+    JUDGE,
     POLICY,
     full_runs,
     make_record,
@@ -299,6 +300,60 @@ def test_コードだけを戻して記録を戻さない変更は止める(repo
     head = repo.commit({ENGINE: BASE_FILES[ENGINE]})
 
     assert _stops(repo, merged, head) != []
+
+
+def test_戻された変更は_通った記録があっても測り直さずに入れ直せない(repo: Repo, base: str) -> None:
+    code = repo.commit({ENGINE: "top_k = 6\n"})
+    bad = _record(repo, before=base, after=code)
+    repo.commit({RECORD: bad})
+    reverted = repo.commit(
+        {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
+    )
+    head = repo.commit({ENGINE: "top_k = 6\n", RECORD: bad})
+
+    (stop,) = _stops(repo, reverted, head)
+
+    assert "main から戻された変更" in stop
+
+
+def test_下限を上げたあとも_同じ状態へ2回戻せる(repo: Repo, base: str) -> None:
+    good = {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
+    code = repo.commit({ENGINE: "top_k = 6\n"})
+    repo.commit({RECORD: _record(repo, before=base, after=code)})
+    repo.commit({FLOOR_FILE: _json(FLOOR.model_dump_json(), mean_cost_usd=0.00001)})
+    reverted = repo.commit(good)
+    code = repo.commit({ENGINE: "top_k = 7\n"})
+    merged = repo.commit({RECORD: _record(repo, before=reverted, after=code)})
+
+    assert _stops(repo, merged, repo.commit(good)) == []
+
+
+def test_前と違う採点器の版で測った記録を止める(repo: Repo, base: str) -> None:
+    code = repo.commit({ENGINE: "top_k = 6\n"})
+    text = _record(repo, before=base, after=code).replace(JUDGE.prompt_sha256, "0" * 64)
+
+    (stop,) = _stops(repo, base, repo.commit({RECORD: text}))
+
+    assert "採点器の版が、マージ先のものと違う" in stop
+
+
+def test_採点器を確かめたあとに_一致の記録を外すのを止める(repo: Repo, base: str) -> None:
+    code = repo.commit({ENGINE: "top_k = 6\n"})
+    without = make_record(agreement=None)
+    head = repo.commit({RECORD: _record(repo, before=base, after=code, record=without)})
+
+    (stop,) = _stops(repo, base, head)
+
+    assert "一致の記録が無くなった" in stop
+
+
+def test_依存だけを変えたら_測り直しを勧めて通す(repo: Repo, base: str) -> None:
+    head = repo.commit({"uv.lock": "changed\n"})
+
+    result = check_change(repo.path, base=base, head=head)
+
+    assert result.decision.is_passed
+    assert ["依存を変えている" in one.message for one in result.decision.findings] == [True]
 
 
 def test_ブランチの途中にだけあった状態へは_測り直さずに戻せない(repo: Repo, base: str) -> None:

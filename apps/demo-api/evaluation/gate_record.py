@@ -66,6 +66,8 @@ class RegressionRecord(FrozenModel):
 
     @model_validator(mode="after")
     def _ensure_same_run_count(self) -> Self:
+        if not self.side.started_at:
+            raise ValueError("退行ケースを 1 回も測っていません")
         if any(case.run_count != len(self.side.started_at) for case in self.cases):
             raise ValueError("退行ケースの回の数が、測った回数と違います")
         return self

@@ -499,6 +499,9 @@ def _record_full_set(
 ) -> FullSetRecord:
     before = [load_run(run_dir) for run_dir in before_dirs]
     after = [load_run(run_dir) for run_dir in after_dirs]
+    judgement = after[0].judgement
+    if agreement and judgement and agreement.judge != judgement.judge:
+        raise GateError("一致の記録と実行の採点で、採点器が違います")
     return FullSetRecord(
         before_fingerprint=_measured_fingerprint(before),
         after_fingerprint=_measured_fingerprint(after),

@@ -111,14 +111,10 @@ def decide_gate(record: GateRecord, *, policy: GatePolicy, floor: AcceptanceLine
     if record.full_set is None:
         missing = Finding(Severity.STOP, Stage.FULL_SET, "調整用の全件を測っていない")
         return GateDecision(findings=(*regression, missing))
-    after = record.full_set.comparison.after
-    agreement = record.full_set.comparison.agreement
     floor_results = check_lines(
         record.full_set.after_measurements,
         floor,
-        is_judge_usable=agreement is not None
-        and agreement.judge == after.judge
-        and agreement.is_usable_for(after.model_name),
+        is_judge_usable=is_judge_confirmed(record.full_set.comparison),
     )
     return GateDecision(
         findings=(
@@ -129,6 +125,15 @@ def decide_gate(record: GateRecord, *, policy: GatePolicy, floor: AcceptanceLine
             *_check_floor(floor_results),
         ),
         floor_results=floor_results,
+    )
+
+
+def is_judge_confirmed(comparison: ComparisonRecord) -> bool:
+    agreement, after = comparison.agreement, comparison.after
+    return (
+        agreement is not None
+        and agreement.judge == after.judge
+        and agreement.is_usable_for(after.model_name)
     )
 
 
@@ -283,8 +288,8 @@ def _check_floor(results: Sequence[LineResult]) -> Iterator[Finding]:
             Stage.FULL_SET,
             f"採点器が未確認なので、正答率の下限では止めない: {_format_lines(unconfirmed)}",
         )
-    is_price_missing = any(one.name == "mean_cost_usd" and one.measured is None for one in results)
-    if is_price_missing:
+    unpriced = [one for one in results if one.name == "mean_cost_usd" and one.measured is None]
+    if unpriced:
         yield Finding(
             Severity.STOP,
             Stage.FULL_SET,
@@ -294,7 +299,7 @@ def _check_floor(results: Sequence[LineResult]) -> Iterator[Finding]:
         (LineOutcome.MISSED, "絶対の下限を満たさない"),
         (LineOutcome.NOT_ENOUGH_DATA, "件数か回数が足りず、絶対の下限を判定できない"),
     ):
-        matched = [one for one in results if one.outcome is outcome and one.measured is not None]
+        matched = [one for one in results if one.outcome is outcome and one not in unpriced]
         if matched:
             yield Finding(Severity.STOP, Stage.FULL_SET, f"{message}: {_format_lines(matched)}")
 
