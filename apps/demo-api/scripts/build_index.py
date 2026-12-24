@@ -2,15 +2,15 @@
 
 使い方（apps/demo-api から）:
 
-    OPENAI_API_KEY=sk-... uv run python scripts/build_index.py \\
+    EMBEDDING_PROVIDER=openai OPENAI_API_KEY=sk-... uv run python scripts/build_index.py \\
         --materials-dir data/materials --output data/index.sqlite
 
     # Gemini の埋め込み（gemini-embedding-001）で作る場合
-    LLM_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \\
+    EMBEDDING_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \\
         --materials-dir data/materials --output data/index.sqlite
 
     # Bedrock の埋め込み（Titan Text Embeddings V2）で作る場合
-    LLM_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \\
+    EMBEDDING_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \\
         --materials-dir data/materials --output data/index.sqlite
 
 埋め込みの提供元は EMBEDDING_PROVIDER（無ければ LLM_PROVIDER）で決まる。認証の設定と合わせて、

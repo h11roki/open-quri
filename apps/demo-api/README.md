@@ -260,21 +260,22 @@ data/materials/
 
 ```bash
 # OpenAI の埋め込み（text-embedding-3-large・3072 次元）で作る
-OPENAI_API_KEY=sk-... uv run python scripts/build_index.py \
+EMBEDDING_PROVIDER=openai OPENAI_API_KEY=sk-... uv run python scripts/build_index.py \
   --materials-dir data/materials --output data/index.sqlite
 
 # Gemini の埋め込み（gemini-embedding-001・768 次元）で作る
-LLM_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \
+EMBEDDING_PROVIDER=gemini GEMINI_API_KEY=... uv run python scripts/build_index.py \
   --materials-dir data/materials --output data/index.sqlite
 
 # Bedrock の埋め込み（Titan Text Embeddings V2・1024 次元）で作る
-LLM_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \
+EMBEDDING_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \
   --materials-dir data/materials --output data/index.sqlite
 ```
 
 埋め込みの提供元は、サーバと同じく `EMBEDDING_PROVIDER`（無ければ `LLM_PROVIDER`）で決まります。設定は環境変数か
 `.env` から読みます。索引には使った埋め込みモデルが記録されるので、サーバは**索引を作ったときと同じ埋め込みの提供元**で
-起動してください。同じ `.env` を使えば、必ずそろいます。
+起動してください。索引を作るときもサーバも `.env` の設定だけを使えば、必ずそろいます。上の例のように環境変数で渡した値は、
+`.env` より優先されます。
 
 ### 埋め込みモデルの照合
 
