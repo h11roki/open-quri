@@ -243,6 +243,7 @@ class TestEnsureIndexEmbeddingModel:
         message = str(exc_info.value)
         assert "fake-trigram" in message
         assert "gemini-embedding-001" in message
+        assert "EMBEDDING_PROVIDER" in message
         assert "LLM_PROVIDER" in message
         assert "build_index.py" in message
         assert "reembed_index.py" in message

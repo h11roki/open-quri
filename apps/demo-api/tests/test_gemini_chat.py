@@ -12,8 +12,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from google import genai
-from google.genai import types
 from httpx import ASGITransport, AsyncClient
 
 from src.config import AgentSettings
@@ -23,13 +21,11 @@ from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import GeminiLlmProvider
 from src.main import create_app
 from tests.conftest import NN_TEXT, FakeEmbedder, parse_sse_events
+from tests.fake_gemini_api import MODEL_NAME, RATE_LIMITED, FakeGeminiApi
 
-_MODEL_NAME = "gemini-test-model"
 # フェイク埋め込みは同じ文字の並びで類似度を決める。短い質問では、本物の埋め込みの下限に届かない
 _QUESTION = NN_TEXT[:60]
 _REQUEST_TOKEN = "550e8400-e29b-41d4-a716-446655440000"
-_GENERATE_PATH = f"/v1beta/models/{_MODEL_NAME}:streamGenerateContent"
-_EMBED_PATH = f"/v1beta/models/{GEMINI_EMBEDDING_MODEL.name}:batchEmbedContents"
 
 
 def _stream(*chunks: dict) -> httpx.Response:
@@ -45,43 +41,6 @@ def _model_turn(*parts: dict) -> dict:
         ],
         "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
     }
-
-
-_RATE_LIMITED = httpx.Response(
-    429,
-    json={
-        "error": {
-            "code": 429,
-            "message": "You exceeded your current quota.",
-            "status": "RESOURCE_EXHAUSTED",
-        }
-    },
-)
-
-
-class FakeGeminiApi(httpx.AsyncBaseTransport):
-    """Gemini API の代わり。生成は用意した応答を順に返し、埋め込みはフェイク埋め込みで返す"""
-
-    def __init__(self, generate_responses: list[httpx.Response], *, embed_rate_limited=False):
-        self._generate_responses = generate_responses
-        self._embed_rate_limited = embed_rate_limited
-        self._embedder = FakeEmbedder(GEMINI_EMBEDDING_MODEL)
-        self.generate_requests: list[dict] = []
-        self.embed_requests: list[dict] = []
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        if request.url.path == _GENERATE_PATH:
-            self.generate_requests.append(body)
-            return self._generate_responses.pop(0)
-        if request.url.path == _EMBED_PATH:
-            self.embed_requests.extend(body["requests"])
-            if self._embed_rate_limited:
-                return _RATE_LIMITED
-            texts = [r["content"]["parts"][0]["text"] for r in body["requests"]]
-            vectors = await self._embedder.embed_batch(texts)
-            return httpx.Response(200, json={"embeddings": [{"values": v} for v in vectors]})
-        return httpx.Response(404, json={"error": {"code": 404, "message": "not found"}})
 
 
 @pytest.fixture
@@ -105,17 +64,15 @@ async def _post_chat(
         llm_provider="gemini",
         openai_api_key="",
         gemini_api_key="gemini-fake-key",
-        answer_agent_model_name=_MODEL_NAME,
+        answer_agent_model_name=MODEL_NAME,
         chat_db_path=str(tmp_path / "chat.sqlite"),
         materials_dir=str(tmp_path / "materials"),
         quri_trace=trace,
         quri_trace_file=str(tmp_path / "traces.jsonl"),
     )
-    client = genai.Client(
-        api_key=settings.gemini_api_key,
-        http_options=types.HttpOptions(httpx_async_client=httpx.AsyncClient(transport=api)),
+    app = create_app(
+        settings, index_conn=index_conn, llm_provider=GeminiLlmProvider(api.create_client())
     )
-    app = create_app(settings, index_conn=index_conn, llm_provider=GeminiLlmProvider(client))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as c:
         response = await c.post(
             "/v1/chat", json={"message": message, "request_token": _REQUEST_TOKEN}
@@ -171,7 +128,7 @@ class TestGeminiChat:
         if trace:
             record = json.loads(trace_file.read_text(encoding="utf-8"))
             assert record["question"] == _QUESTION
-            assert record["versions"]["model"] == _MODEL_NAME
+            assert record["versions"]["model"] == MODEL_NAME
             assert record["answer"] == text
             assert record["tool_calls"][0]["name"] == "vector_search"
             assert record["tool_calls"][0]["results"]
@@ -199,7 +156,7 @@ class TestGeminiChat:
     async def test_無料枠のレート制限に達すると応答を生成できなかったエラーになる(
         self, gemini_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
-        api = FakeGeminiApi([_RATE_LIMITED])
+        api = FakeGeminiApi([RATE_LIMITED])
 
         events = await _post_chat(api, gemini_index_conn, tmp_path, "パーセプトロンとは？")
 

@@ -15,7 +15,13 @@ from scripts.check_settings import main
 def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """開発者の .env や環境変数の設定を読まないようにする"""
     monkeypatch.chdir(tmp_path)
-    for name in ("LLM_PROVIDER", "OPENAI_API_KEY", "GEMINI_API_KEY", "ANSWER_AGENT_MODEL_NAME"):
+    for name in (
+        "LLM_PROVIDER",
+        "EMBEDDING_PROVIDER",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "ANSWER_AGENT_MODEL_NAME",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -95,6 +101,22 @@ class TestCheckSettingsScript:
 
         assert exit_code == 1
         assert "GEMINI_API_KEY" in capsys.readouterr().out
+
+    def test_埋め込みの提供元のAPIキーがなければ設定方法を示して失敗する(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _write_env(
+            tmp_path,
+            "LLM_PROVIDER=bedrock\nEMBEDDING_PROVIDER=gemini\n"
+            "ANSWER_AGENT_MODEL_NAME=us.amazon.nova-lite-v1:0\n",
+        )
+
+        exit_code = main()
+
+        assert exit_code == 1
+        assert "GEMINI_API_KEY が設定されていません（EMBEDDING_PROVIDER=gemini）" in (
+            capsys.readouterr().out
+        )
 
     def test_対応していないLLM_PROVIDERは選べる値を示して失敗する(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

@@ -112,8 +112,8 @@ class IndexEmbeddingModelMismatchError(Exception):
             "教材索引の埋め込みモデルが、検索に使う埋め込みモデルと一致しません。\n"
             f"  索引を作ったモデル: {found_text}\n"
             f"  検索に使うモデル:   {expected.name}（{expected.dimensions} 次元）\n"
-            "索引を作ったときと同じ LLM_PROVIDER で起動するか、"
-            "いまの LLM_PROVIDER で build_index.py を実行して索引を作り直してください。"
+            "索引を作った埋め込みの提供元を EMBEDDING_PROVIDER に指定して起動するか"
+            "（書かなければ LLM_PROVIDER と同じ）、いまの設定で build_index.py を実行して索引を作り直してください。"
             "教材ファイルがなければ、reembed_index.py で既存の索引から作り直せます。"
             "手順は apps/demo-api/README.md を参照してください。"
         )

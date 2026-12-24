@@ -17,10 +17,15 @@ from httpx import ASGITransport, AsyncClient
 
 from src import main
 from src.config import AgentSettings
-from src.infrastructure.embeddings import BEDROCK_EMBEDDING_MODEL
+from src.infrastructure.embeddings import (
+    BEDROCK_EMBEDDING_MODEL,
+    GEMINI_EMBEDDING_MODEL,
+    MIN_SIMILARITY,
+)
 from src.infrastructure.index_builder import build_index
 from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import BedrockLlmProvider
+from src.infrastructure.retrieval.sqlite_retriever import SqliteVectorRetriever
 from src.main import create_app
 from tests.conftest import FakeEmbedder, parse_sse_events
 from tests.fake_bedrock_api import FakeBedrockApi, model_turn
@@ -123,6 +128,23 @@ class TestBedrockChat:
         assert "パーセプトロンは最も単純なニューラルネットワークである" in json.dumps(
             api.converse_requests[0]["messages"], ensure_ascii=False
         )
+
+    async def test_Titanの埋め込みでは類似度の低い教材もモデルに渡す(
+        self, bedrock_index_conn: IndexConnection, tmp_path: Path
+    ) -> None:
+        vector_search = SqliteVectorRetriever(
+            bedrock_index_conn, FakeEmbedder(BEDROCK_EMBEDDING_MODEL)
+        )
+        scores = [b.score for b in await vector_search.search(_QUESTION) if b.score is not None]
+        assert max(scores) < MIN_SIMILARITY[GEMINI_EMBEDDING_MODEL], (
+            "前提: どの教材も Gemini の下限に届かないこと"
+        )
+        api = FakeBedrockApi([model_turn(_ANSWER)])
+
+        await _post_chat(api, bedrock_index_conn, tmp_path)
+
+        messages = json.dumps(api.converse_requests[0]["messages"], ensure_ascii=False)
+        assert "[block_id:" in messages
 
     async def test_モデルを使う権限がなければ応答を生成できなかったエラーになる(
         self, bedrock_index_conn: IndexConnection, tmp_path: Path

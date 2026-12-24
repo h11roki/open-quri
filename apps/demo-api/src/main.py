@@ -51,8 +51,9 @@ def validate_settings(settings: AgentSettings) -> None:
     Raises:
         RuntimeError: 必須設定が未設定の場合
     """
-    if settings.llm_provider != "bedrock":
-        settings.require_api_key(settings.llm_provider)
+    for provider in (settings.llm_provider, settings.effective_embedding_provider):
+        if provider != "bedrock":
+            settings.require_api_key(provider)
     if not settings.answer_agent_model_name:
         raise RuntimeError(
             "ANSWER_AGENT_MODEL_NAME が設定されていません。\n"
@@ -88,13 +89,13 @@ def create_app(
         chat_engine: テスト用フェイクエンジン。None の場合は PydanticAIChatEngine を生成。
         index_conn: テスト用索引コネクション。None の場合は settings.index_db_path から接続。
         llm_provider: テスト用 LlmProvider（HTTP を差し替えたもの）。None の場合は
-            settings.llm_provider から生成。chat_engine を注入したときは使わない。
+            settings から生成。chat_engine を注入したときは使わない。
 
     Raises:
-        RuntimeError: LLM_PROVIDER に対応する API キー / ANSWER_AGENT_MODEL_NAME が未設定、
+        RuntimeError: チャット応答か埋め込みの提供元の API キー / ANSWER_AGENT_MODEL_NAME が未設定、
             または AWS の認証情報を取得できない
         IndexNotFoundError: index.sqlite が見つからない
-        IndexEmbeddingModelMismatchError: 索引の埋め込みモデルが LLM_PROVIDER の埋め込みと違う
+        IndexEmbeddingModelMismatchError: 索引の埋め込みモデルが、検索に使う埋め込みモデルと違う
     """
     if settings is None:
         settings = AgentSettings()

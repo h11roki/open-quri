@@ -10,14 +10,6 @@ from scripts import reembed_index as script
 from tests.conftest import FakeEmbedder
 
 
-class _FakeLlmProvider:
-    def __init__(self, embedder: FakeEmbedder):
-        self._embedder = embedder
-
-    def create_embedder(self) -> FakeEmbedder:
-        return self._embedder
-
-
 class _FailingEmbedder(FakeEmbedder):
     def __init__(self, error: Exception):
         super().__init__()
@@ -32,12 +24,12 @@ class _FailingEmbedder(FakeEmbedder):
 def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """開発者の .env や環境変数のキーを読まないようにする"""
     monkeypatch.chdir(tmp_path)
-    for name in ("LLM_PROVIDER", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+    for name in ("LLM_PROVIDER", "EMBEDDING_PROVIDER", "OPENAI_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
 def _use_embedder(monkeypatch: pytest.MonkeyPatch, embedder: FakeEmbedder) -> None:
-    monkeypatch.setattr(script, "create_llm_provider", lambda _: _FakeLlmProvider(embedder))
+    monkeypatch.setattr(script, "create_embedder", lambda _: embedder)
 
 
 class TestReembedIndexScript:
@@ -67,6 +59,26 @@ class TestReembedIndexScript:
         assert exit_code == 1
         assert "OPENAI_API_KEY" in capsys.readouterr().err
         assert not output.exists()
+
+    @pytest.mark.usefixtures("isolated_aws")
+    def test_埋め込みの提供元の認証だけを求める(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        index_path: Path,
+        tmp_path: Path,
+    ) -> None:
+        monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+        monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+
+        exit_code = script.main(
+            ["--source", str(index_path), "--output", str(tmp_path / "new.sqlite")]
+        )
+
+        err = capsys.readouterr().err
+        assert exit_code == 1
+        assert "GEMINI_API_KEY" in err
+        assert "aws sso login" not in err
 
     def test_元の索引がなければ案内を出して失敗する(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path

@@ -5,7 +5,8 @@
     uv run python scripts/reembed_index.py \\
         --source data/index.sqlite --output data/index-new.sqlite
 
-教材ファイルは要らない。LLM_PROVIDER と認証の設定は、サーバと同じく環境変数か .env から読む。
+教材ファイルは要らない。埋め込みの提供元は EMBEDDING_PROVIDER（無ければ LLM_PROVIDER）で決まる。
+認証の設定と合わせて、サーバと同じく環境変数か .env から読む。
 元の索引は読むだけで変えない。途中で止まったら、同じコマンドで続きから始まる。
 """
 
@@ -22,7 +23,7 @@ from src.infrastructure.index_db import (
     IndexSchemaMismatchError,
 )
 from src.infrastructure.index_reembedder import ReembedError, reembed_index
-from src.infrastructure.llm_provider import create_llm_provider
+from src.infrastructure.llm_provider import create_embedder
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,10 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        embedder = create_llm_provider(AgentSettings()).create_embedder()
+        embedder = create_embedder(AgentSettings())
     except RuntimeError as e:
         print(
-            f"エラー: {e}\nチャンクの埋め込みの生成に、LLM_PROVIDER の認証が必要です。",
+            f"エラー: {e}\nチャンクの埋め込みの生成に、"
+            "EMBEDDING_PROVIDER（無ければ LLM_PROVIDER）の認証が必要です。",
             file=sys.stderr,
         )
         return 1
