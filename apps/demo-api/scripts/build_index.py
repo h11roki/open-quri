@@ -13,8 +13,9 @@
     LLM_PROVIDER=bedrock AWS_PROFILE=... uv run python scripts/build_index.py \\
         --materials-dir data/materials --output data/index.sqlite
 
-LLM_PROVIDER と認証の設定は、サーバと同じく環境変数か .env から読む。索引には使った埋め込み
-モデルが記録され、サーバは起動時に、同じ LLM_PROVIDER の埋め込みで作られた索引かを確かめる。
+埋め込みの提供元は EMBEDDING_PROVIDER（無ければ LLM_PROVIDER）で決まる。認証の設定と合わせて、
+サーバと同じく環境変数か .env から読む。索引には使った埋め込みモデルが記録され、サーバは起動時に、
+検索に使う埋め込みモデルと同じかを確かめる。
 教材ディレクトリの形式は apps/demo-api/README.md を参照。
 """
 
@@ -28,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import AgentSettings  # noqa: E402
 from src.infrastructure.index_builder import ManifestError, build_index  # noqa: E402
-from src.infrastructure.llm_provider import create_llm_provider  # noqa: E402
+from src.infrastructure.llm_provider import create_embedder  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,10 +49,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        embedder = create_llm_provider(AgentSettings()).create_embedder()
+        embedder = create_embedder(AgentSettings())
     except RuntimeError as e:
         print(
-            f"エラー: {e}\nチャンクの埋め込みの生成に、LLM_PROVIDER の認証が必要です。",
+            f"エラー: {e}\nチャンクの埋め込みの生成に、"
+            "EMBEDDING_PROVIDER（無ければ LLM_PROVIDER）の認証が必要です。",
             file=sys.stderr,
         )
         return 1
