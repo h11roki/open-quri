@@ -97,13 +97,13 @@ def _declaring_model(used_block_ids: Sequence[UUID | str], answer_type: str = "g
 class TestTraceRecord:
     async def test_質問と回答とモデルとトークン数を記録する(self) -> None:
         record = await _answer(
-            TestModel(call_tools=[], custom_output_text="回答です"),
+            TestModel(call_tools=[]),
             retrievers={},
             question="誤差逆伝播法とは？",
         )
 
         assert record.question == "誤差逆伝播法とは？"
-        assert record.answer == "回答です"
+        assert record.answer == "success (no tool calls)"
         assert record.model == "test"
         assert record.input_tokens > 0
         assert record.output_tokens > 0

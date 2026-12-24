@@ -2,19 +2,23 @@
 
 import json
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic_ai.capabilities import Capability
+from pydantic_ai import RunContext
+from pydantic_ai.capabilities import AbstractCapability, Capability
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
+    AgentStreamEvent,
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    PartDeltaEvent,
+    PartStartEvent,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -80,7 +84,6 @@ def _make_tool_factories(
     call_tools: list[str],
 ) -> list[RetrievalToolFactory]:
     """指定されたツール名の tool_factory リストを返す"""
-    from pydantic_ai import RunContext
 
     async def _keyword_search(ctx: RunContext[AgentRunState], query: str) -> str:  # noqa: ARG001 -- 引数名がツールのスキーマになる
         if blocks:
@@ -115,7 +118,6 @@ def _make_tool_factories(
 def _make_engine(
     tool_factories: Sequence[RetrievalToolFactory] = (),
     call_tools: list[str] | None = None,
-    result_text: str = "テストの回答です",
 ) -> PydanticAIChatEngine:
     """TestModel を注入した PydanticAIChatEngine を生成する。
 
@@ -123,10 +125,7 @@ def _make_engine(
     """
     engine = PydanticAIChatEngine.__new__(PydanticAIChatEngine)
     engine._figures_enabled = False
-    engine._model = TestModel(
-        call_tools=call_tools or [],
-        custom_output_text=result_text,
-    )  # type: ignore[assignment]
+    engine._model = TestModel(call_tools=call_tools or [])  # type: ignore[assignment]
     engine._tool_factories = tool_factories
     engine._run_limits = DEFAULT_USAGE_LIMITS
     engine._extra_tools = ()
@@ -745,6 +744,104 @@ class TestConvertHistory:
         assert result == []
 
 
+type _Turn = tuple[str, list[tuple[str, dict[str, Any]]]]
+
+_SEARCH = ("keyword_search", {"query": "ニューラルネットワーク"})
+_BASIS = (
+    _ANSWER_BASIS_TOOL_NAME,
+    {"answer_type": "grounded", "used_block_ids": ["22222222-2222-2222-2222-222222222222"]},
+)
+
+
+class TestEndWithAnswerBasis:
+    """回答と根拠の申告が揃ったら、次の要求を出さずに終える"""
+
+    @staticmethod
+    async def _answer(*turns: _Turn) -> tuple[str, int, list[str]]:
+        """画面に出た文、モデルへの要求の回数、出典の題名を返す"""
+        requests = 0
+
+        async def stream(
+            _messages: list[ModelMessage], _info: AgentInfo
+        ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+            nonlocal requests
+            text, calls = turns[requests]
+            requests += 1
+            yield text
+            for index, (name, args) in enumerate(calls, start=1):
+                yield {
+                    index: DeltaToolCall(
+                        name=name,
+                        json_args=json.dumps(args),
+                        tool_call_id=f"call_{requests}_{index}",
+                    )
+                }
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=stream),
+            tool_factories=_make_tool_factories([_make_block()], ["keyword_search"]),
+        )
+        events = [event async for event in engine.stream_response("質問", ())]
+        return (
+            "".join(event.content for event in events if isinstance(event, TextDelta)),
+            requests,
+            [event.title for event in events if isinstance(event, SourceDocument)],
+        )
+
+    async def test_回答と申告が同じ応答で届けば次の要求を出さない(self) -> None:
+        assert await self._answer(("", [_SEARCH]), ("回答です。", [_BASIS])) == (
+            "回答です。",
+            2,
+            ["第1章"],
+        )
+
+    async def test_申告だけが届いたら回答を書かせ_申告した出典を付ける(self) -> None:
+        assert await self._answer(("", [_SEARCH]), ("", [_BASIS]), ("回答です。", [])) == (
+            "回答です。",
+            3,
+            ["第1章"],
+        )
+
+    async def test_申告にブロックIDがなければ出典なしで終える(self) -> None:
+        basis_without_ids = (_ANSWER_BASIS_TOOL_NAME, {"answer_type": "general_knowledge"})
+
+        assert await self._answer(("", [_SEARCH]), ("回答です。", [basis_without_ids])) == (
+            "回答です。",
+            2,
+            [],
+        )
+
+    async def test_ほかのツールと同時の申告では終えず_結果を読んでから答えさせる(self) -> None:
+        assert await self._answer(("調べます。", [_SEARCH, _BASIS]), ("回答です。", [_BASIS])) == (
+            "調べます。回答です。",
+            2,
+            ["第1章"],
+        )
+
+    async def test_申告を同じ応答で2回呼んでも回答は失われない(self) -> None:
+        assert await self._answer(("", [_SEARCH]), ("回答です。", [_BASIS, _BASIS])) == (
+            "回答です。",
+            2,
+            ["第1章"],
+        )
+
+    async def test_申告だけのあとに空の応答が届いても回答は失われない(self) -> None:
+        text, _, titles = await self._answer(
+            ("", [_SEARCH]), ("", [_BASIS]), ("", []), ("回答です。", [])
+        )
+
+        assert (text, titles) == ("回答です。", ["第1章"])
+
+    async def test_検索は5回まで呼べる(self) -> None:
+        searches: list[_Turn] = [("", [_SEARCH])] * 5
+
+        text, _, _ = await self._answer(*searches, ("回答です。", [_BASIS]))
+        assert text == "回答です。"
+
+        with pytest.raises(UsageLimitExceeded):
+            await self._answer(*searches, ("", [_SEARCH]), ("回答です。", [_BASIS]))
+
+
 @pytest.mark.asyncio
 class TestStreamResponseWithToolFactories:
     """stream_response の統合テスト（TestModel 使用）"""
@@ -783,8 +880,6 @@ class TestStreamResponseWithToolFactories:
 
     async def test_ac2_scope_passed_to_tool_factories(self) -> None:
         """scope が tool factory に渡される"""
-        from pydantic_ai import RunContext
-
         blocks = [_make_block()]
         scope = ResolvedScope(course_slug="ml-course", course_name="機械学習入門")
 
@@ -807,10 +902,10 @@ class TestStreamResponseWithToolFactories:
 
     async def test_ac4_empty_results_no_exception(self) -> None:
         """検索結果なし時のフォールバック — エラーにならず TextDelta が返る"""
-        tool_factories = _make_tool_factories([], ["keyword_search"])
-        engine = _make_engine(
-            tool_factories=tool_factories,
-            call_tools=["keyword_search"],
+        engine = _make_scripted_engine(
+            [],
+            answer_type="general_knowledge",
+            used_block_ids=[],
             result_text="教材に情報が見つかりませんでした",
         )
 
@@ -1214,12 +1309,27 @@ class TestStreamResponseWithToolFactories:
         assert "cite" not in full_text
 
     async def test_citation_marker_is_stripped_via_fallback_path(self) -> None:
-        """TextPartDelta を発行しないモデル(TestModel)経由でもマーカーが除去される。
+        """本文のイベントが届かず、確定した回答だけが得られたときもマーカーが除去される。
 
         末尾フォールバック（emitted_text_length < len(final_text)）経路の回帰を保護する。
         """
         marker = f"{_CITATION_MARKER_START}citedeadbeef-dead-beef-dead-beefdeadbeef{_CITATION_MARKER_END}"
-        engine = _make_engine(result_text=f"テストの回答です{marker}。")
+
+        class TextEventsDropped(AbstractCapability[Any]):
+            @override
+            async def wrap_run_event_stream(
+                self, ctx: RunContext[Any], *, stream: AsyncIterable[AgentStreamEvent]
+            ) -> AsyncIterable[AgentStreamEvent]:
+                async for event in stream:
+                    if not isinstance(event, PartStartEvent | PartDeltaEvent):
+                        yield event
+
+        async def answer(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+            yield f"テストの回答です{marker}。"
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=answer), capabilities=[TextEventsDropped()]
+        )
 
         events = [event async for event in engine.stream_response("質問", (), resolved_scope=None)]
 
@@ -1271,7 +1381,7 @@ class TestTokenUsage:
 
     async def test_usage_yielded_without_tool_factories(self) -> None:
         """tool_factories が空でも TokenUsage は yield される"""
-        engine = _make_engine(result_text="テストの回答です")
+        engine = _make_engine()
 
         events = [e async for e in engine.stream_response("質問", (), resolved_scope=None)]
 
