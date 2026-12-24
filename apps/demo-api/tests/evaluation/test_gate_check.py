@@ -274,6 +274,53 @@ def test_mainで前に線を満たした状態へ戻す変更を_測り直さず
     assert "入れ直しなら、測り直す" in caution.message
 
 
+def test_前の状態へ戻す変更でも_下限を緩めていれば止める(repo: Repo, base: str) -> None:
+    good = {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
+    merged = repo.commit(_measured(repo, base, "top_k = 6\n"))
+    lower = {FLOOR_FILE: _json(FLOOR.model_dump_json(), answerable_pass_rate=0.1)}
+
+    stops = _stops(repo, merged, repo.commit(good | lower))
+
+    assert any("線を緩めた: answerable_pass_rate" in stop for stop in stops)
+
+
+def _restoring_cautions(repo: Repo, *, restored: str, current: str) -> list[str]:
+    """記録だけを restored から current に替えた main で、restored へ戻したときの注意"""
+    repo.commit({RECORD: restored})
+    base = repo.commit({RECORD: current})
+    result = check_change(repo.path, base=base, head=repo.commit({RECORD: restored}))
+    assert result.decision.is_passed
+    return [one.message for one in result.decision.findings]
+
+
+def test_前の状態へ戻すと採点器が替わるなら_前と後の採点器を注意で出す(
+    repo: Repo, base: str
+) -> None:
+    current = _record(repo, before=base, after=base)
+
+    judge_change, restored = _restoring_cautions(
+        repo, restored=current.replace(JUDGE.model_name, "lenient"), current=current
+    )
+
+    assert judge_change.startswith(f"採点器を替えた: bedrock:{JUDGE.model_name}")
+    assert "→ bedrock:lenient" in judge_change
+    assert "状態へ戻す変更" in restored
+
+
+def test_前の状態へ戻すと人との一致の記録が消えるなら_注意を出す(repo: Repo, base: str) -> None:
+    without = with_agreement(passing_record(), None)
+
+    lost, restored = _restoring_cautions(
+        repo,
+        restored=_record(repo, before=base, after=base, record=without),
+        current=_record(repo, before=base, after=base),
+    )
+
+    assert "人との一致の記録が消える" in lost
+    assert "--agreement を付けて" in lost
+    assert "状態へ戻す変更" in restored
+
+
 def test_コードだけを戻して記録を戻さない変更は止める(repo: Repo, base: str) -> None:
     code = repo.commit({ENGINE: "top_k = 1\n"})
     merged = repo.commit({RECORD: _record(repo, before=base, after=code)})
@@ -472,8 +519,11 @@ def test_マージ先の記録と違う索引で測った記録に注意を出�
     assert "マージ先の記録と、モデル、温度、埋め込み、索引のどれかが違う" in caution.message
 
 
-def test_依存だけを変えたら_測り直しを勧めて通す(repo: Repo, base: str) -> None:
-    head = repo.commit({"uv.lock": "changed\n"})
+@pytest.mark.parametrize(
+    "path", ["uv.lock", "packages/chat-core/pyproject.toml", "apps/demo-api/pyproject.toml"]
+)
+def test_依存だけを変えたら_測り直しを勧めて通す(path: str, repo: Repo, base: str) -> None:
+    head = repo.commit({path: "changed\n"})
 
     result = check_change(repo.path, base=base, head=head)
 

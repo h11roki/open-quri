@@ -168,7 +168,8 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
                 "main で前に、退行ケースと線を満たした状態へ戻す変更なので、測り直しを求めない。"
                 "戻した変更の入れ直しなら、測り直す"
             )
-            return CheckedChange(record=None, decision=GateDecision(findings=(*findings, restored)))
+            findings += [*_find_judge_changes_by_restoring(before, after), restored]
+            return CheckedChange(record=None, decision=GateDecision(findings=tuple(findings)))
         case _PastState.REVERTED:
             findings.append(
                 _stop("main から戻された変更を、同じ記録のまま入れ直している。測り直す")
@@ -181,6 +182,29 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
             floor_results=checked.decision.floor_results,
         ),
     )
+
+
+def _find_judge_changes_by_restoring(before: _Snapshot, after: _Snapshot) -> Iterator[Finding]:
+    """止めない。止めると、記録だけの正しい revert が赤になる"""
+    current, restored = _read_record(before), _read_record(after)
+    if not (current and current.full_set and restored and restored.full_set):
+        return
+    current_comparison = current.full_set.comparison
+    restored_comparison = restored.full_set.comparison
+    if restored_comparison.after.judge != current_comparison.after.judge:
+        yield _judge_changed(current_comparison.after.judge, restored_comparison.after.judge)
+    if current_comparison.agreement and restored_comparison.agreement is None:
+        yield _caution(
+            "人との一致の記録が消える。次に答えを変える PR では、--agreement を付けて記録を書く"
+        )
+
+
+def _read_record(snapshot: _Snapshot) -> GateRecord | None:
+    """無いか読めなければ None"""
+    try:
+        return parse_gate_record(snapshot.read(RECORD_PATH) or "")
+    except GateRecordError:
+        return None
 
 
 def _check_record(before: _Snapshot, after: _Snapshot) -> CheckedChange:
@@ -220,9 +244,8 @@ def _check_with_base(record: GateRecord, before: _Snapshot) -> Iterator[Finding]
     judge = comparison.after.judge
     if judge and judge != identify_judge(provider=judge.provider, model_name=judge.model_name):
         yield _stop("採点器の版が、マージ先のものと違う。採点し直す")
-    try:
-        base_record = parse_gate_record(before.read(RECORD_PATH) or "")
-    except GateRecordError:
+    base_record = _read_record(before)
+    if base_record is None:
         return
     if measured_conditions(record.regression.side) != measured_conditions(
         base_record.regression.side
@@ -249,10 +272,14 @@ def _compare_judges(
             "先に、main を今の採点器で採点した、記録だけの PR を入れる"
         )
     elif judge != base_judge:
-        yield _caution(f"採点器を替えた: {_describe_judge(base_judge)} → {_describe_judge(judge)}")
+        yield _judge_changed(base_judge, judge)
     judge_problem = find_judge_problem(comparison)
     if judge_problem and is_judge_confirmed(base):
         yield _stop(f"マージ先では採点器を人と照合できていたが、{judge_problem}")
+
+
+def _judge_changed(before: Judge | None, after: Judge | None) -> Finding:
+    return _caution(f"採点器を替えた: {_describe_judge(before)} → {_describe_judge(after)}")
 
 
 def _describe_judge(judge: Judge | None) -> str:

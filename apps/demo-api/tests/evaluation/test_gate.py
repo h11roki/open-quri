@@ -351,7 +351,13 @@ def test_調整用と違う評価セットで測った記録を止める() -> No
 
 @pytest.mark.parametrize(
     "overrides",
-    [{"model_name": "other"}, {"index_sha256": "other"}, {"temperature": 1.0}],
+    [
+        {"model_name": "other"},
+        {"index_sha256": "other"},
+        {"temperature": 1.0},
+        {"embedding_model": "other"},
+        {"llm_provider": "other"},
+    ],
 )
 def test_段階1と段階2の条件が違えば止める(overrides: dict) -> None:
     cases = [case for case in CASES if case.id in REGRESSION_IDS]

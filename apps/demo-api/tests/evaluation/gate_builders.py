@@ -118,9 +118,9 @@ def full_runs(first: int, *, wrong_ids: Sequence[str] = (), count: int = 3) -> l
     ]
 
 
-def regression_record(runs: Sequence[Run], *, fingerprint: str = "head") -> RegressionRecord:
+def regression_record(runs: Sequence[Run]) -> RegressionRecord:
     return RegressionRecord(
-        fingerprint=fingerprint, side=SideRecord.from_runs(runs), cases=measure_regression(runs)
+        fingerprint="head", side=SideRecord.from_runs(runs), cases=measure_regression(runs)
     )
 
 

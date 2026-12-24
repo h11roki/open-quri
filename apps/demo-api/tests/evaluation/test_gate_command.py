@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,15 @@ def test_落ちた退行ケースがあれば終了コード1で_段階とルー
     )
 
 
+def test_正答率が前より悪化した変更は_終了コード1で止める(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    after = full_runs(10, wrong_ids=[f"a{index}" for index in range(2, 10)])
+
+    assert _gate(tmp_path, after=after) == 1
+    assert "正答率が悪化した: 100.0% → 80.0%" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("side", ["--before", "--after"])
 def test_前と後の片方だけを渡すと断る(
     side: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -158,6 +168,19 @@ def test_測ったコードを確かめられない実行を断り_記録を書�
 
     assert exit_code == 1
     assert message in capsys.readouterr().err
+    assert not (tmp_path / "record.json").exists()
+
+
+@pytest.mark.parametrize("position", [1, 2])
+def test_退行ケースの一部の回だけが未コミットでも断る(
+    position: int, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = regression_runs()
+    manifest = runs[position].manifest.model_copy(update={"uncommitted_changes": True})
+    runs[position] = replace(runs[position], manifest=manifest)
+
+    assert _gate(tmp_path, regression=runs, has_full_set=False) == 1
+    assert "未コミットの変更" in capsys.readouterr().err
     assert not (tmp_path / "record.json").exists()
 
 
