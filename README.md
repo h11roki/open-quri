@@ -51,10 +51,14 @@ flowchart LR
 |---|---|---|---|
 | 1 問あたりのモデルへの要求 | 2.60 回 | 1.87 回 | 測定前 |
 | 1 問あたりの費用 | $0.000554 | $0.000378（下がったと言える） | 測定前 |
-| 完了まで（平均） | 4.42 秒 | 3.37 秒 | 測定前 |
+| 完了まで（平均。効果とは言えない） | 4.42 秒 | 3.37 秒 | 測定前 |
 | 答えが無い質問で、出典が付いた回答 | 24 件中 2 件 | 23 件中 6 件（増えた） | 測定前 |
 
-出どころは [ADR 0003](docs/adr/0003-end-run-with-answer-basis.md)、費用は[費用試算](docs/rag-cost-model.md#改善の前後)です。前と後は[別の日に測りました](docs/rag-failure-analysis.md#件数の動き)。時間は測る時間帯でも大きく変わるので、速くなったとは言い切れません。出典が増えた原因が、この変更かは分かっていません。
+出どころは [ADR 0003](docs/adr/0003-end-run-with-answer-basis.md)、費用は[費用試算](docs/rag-cost-model.md#改善の前後)です。
+
+**完了までの時間の差は、改善の効果とは言えません。** 前は 12/23 の 21 時台、後は 12/24 の 10 時台に測りました。時間は、[測る時間帯だけで 2 倍以上変わります](docs/adr/0010-answer-limits.md)。
+
+出典が増えた原因が、この変更かは分かっていません。
 
 #### 改善 2: 最初の質問は、質問文のまま先に検索する
 
@@ -103,6 +107,8 @@ flowchart LR
 | 索引の埋め込みの作り直し | `apps/demo-api/scripts/reembed_index.py` | [ADR 0004](docs/adr/0004-reembed-index-without-rechunking.md) |
 | 改善 1、1 回答の上限 | `packages/chat-core/`、`apps/demo-api/src/main.py` | [ADR 0003](docs/adr/0003-end-run-with-answer-basis.md)、[ADR 0010](docs/adr/0010-answer-limits.md) |
 | 改善 2 | `apps/demo-api/src/infrastructure/retrieval/question_search.py` | [ADR 0005](docs/adr/0005-search-question-first.md) |
+| 同時に検索すると、結果が混ざるか失敗する不具合の直し | `apps/demo-api/src/infrastructure/index_db.py` | [PR #7](https://github.com/h11roki/open-quri/pull/7) |
+| ときどき落ちるテストと、`ruff` の指摘の直し | `packages/auth-react/`、`packages/contracts/` | [PR #18](https://github.com/h11roki/open-quri/pull/18) |
 | 評価の道具と合格ライン | `apps/demo-api/evaluation/` | [ADR 0002](docs/adr/0002-rag-evaluation.md)、[ADR 0008](docs/adr/0008-acceptance-lines.md) |
 | 品質ゲートの道具（CI にはまだつないでいない） | `apps/demo-api/evaluation/` | [ADR 0007](docs/adr/0007-quality-gate.md) |
 | 安全設計と費用試算の文書 | `docs/` | [安全設計](docs/safety-design.md)、[費用試算](docs/rag-cost-model.md) |
