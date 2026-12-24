@@ -22,6 +22,7 @@ from uuid import UUID
 from quri_chat_core.domain.retrieval import RetrievedBlock
 
 from src.infrastructure.embeddings import Embedder
+from src.infrastructure.index_db import IndexConnection
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,7 @@ def _row_to_block(
 class SqliteKeywordRetriever:
     """LIKE による教材キーワード検索（matsuolab/quri の PostgresKeywordSearchTool 互換）"""
 
-    def __init__(self, conn: sqlite3.Connection, *, top_k: int = 5):
+    def __init__(self, conn: IndexConnection, *, top_k: int = 5):
         self._conn = conn
         self._top_k = top_k
 
@@ -169,7 +170,7 @@ class SqliteKeywordRetriever:
         sql += " ORDER BY hit_count DESC, b.rowid DESC LIMIT ?"
         params.append(self._top_k)
 
-        rows = self._conn.execute(sql, params).fetchall()
+        rows = self._conn.execute(sql, params)
         results = [_row_to_block(row, retrieval_source="keyword", score=1.0) for row in rows]
         logger.info("キーワード検索完了: query=%r, 件数=%d", query, len(results))
         return results
@@ -181,7 +182,7 @@ class SqliteVectorRetriever:
     （matsuolab/quri の S3VectorsMaterialSearchTool 互換、Small-to-Big 込み）
     """
 
-    def __init__(self, conn: sqlite3.Connection, embedder: Embedder, *, top_k: int = 5):
+    def __init__(self, conn: IndexConnection, embedder: Embedder, *, top_k: int = 5):
         self._conn = conn
         self._embedder = embedder
         self._top_k = top_k

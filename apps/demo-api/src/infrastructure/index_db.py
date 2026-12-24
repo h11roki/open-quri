@@ -8,8 +8,10 @@
 """
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 
 SCHEMA_VERSION = "2"
 
@@ -117,6 +119,32 @@ class IndexEmbeddingModelMismatchError(Exception):
         )
 
 
+class IndexConnection:
+    """複数のスレッドで共有できる、読み取り専用の index.sqlite への接続。
+
+    1 本の sqlite3 の接続で読み取りが重なると、例外になるか、別の読み取りの行が混ざる。
+    行を取り出し終えるまでが 1 つの読み取りなので、カーソルも元の接続も外に出さない。
+    """
+
+    def __init__(self, path: Path):
+        self._conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = Lock()
+
+    def execute(self, sql: str, params: Sequence[str | int] = ()) -> list[sqlite3.Row]:
+        """SQL を実行し、すべての行を返す。ほかの読み取りの途中なら、終わるまで待つ"""
+        with self._lock:
+            return self._conn.execute(sql, params).fetchall()
+
+    def execute_one(self, sql: str, params: Sequence[str | int] = ()) -> sqlite3.Row | None:
+        """SQL を実行し、最初の行を返す。行が無ければ None"""
+        return next(iter(self.execute(sql, params)), None)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+
 def create_index_schema(conn: sqlite3.Connection, *, embedding_model: EmbeddingModel) -> None:
     """索引スキーマを作成し、メタ情報を記録する（ビルド時に使用）"""
     conn.executescript(_SCHEMA_DDL)
@@ -133,7 +161,7 @@ def create_index_schema(conn: sqlite3.Connection, *, embedding_model: EmbeddingM
         )
 
 
-def connect_index(path: Path) -> sqlite3.Connection:
+def connect_index(path: Path) -> IndexConnection:
     """index.sqlite に読み取り専用で接続する。
 
     Raises:
@@ -142,28 +170,28 @@ def connect_index(path: Path) -> sqlite3.Connection:
     """
     if not path.exists():
         raise IndexNotFoundError(path)
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+    conn = IndexConnection(path)
 
     try:
-        row = conn.execute("SELECT value FROM index_meta WHERE key = 'schema_version'").fetchone()
+        found = get_index_meta(conn, "schema_version")
     except sqlite3.DatabaseError:
         conn.close()
         raise IndexSchemaMismatchError(path, None) from None
-    found = row["value"] if row else None
     if found != SCHEMA_VERSION:
         conn.close()
         raise IndexSchemaMismatchError(path, found)
     return conn
 
 
-def get_index_meta(conn: sqlite3.Connection, key: str) -> str | None:
+def get_index_meta(conn: IndexConnection | sqlite3.Connection, key: str) -> str | None:
     """index_meta から値を取得する"""
-    row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchone()
+    row = next(iter(conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,))), None)
     return row["value"] if row else None
 
 
-def ensure_index_embedding_model(conn: sqlite3.Connection, expected: EmbeddingModel) -> None:
+def ensure_index_embedding_model(
+    conn: IndexConnection | sqlite3.Connection, expected: EmbeddingModel
+) -> None:
     """索引が、検索に使う埋め込みモデルで作られていることを確かめる。
 
     モデルが違うと検索は失敗せずに的外れな結果を返し、次元数が違うと質問のたびに検索が
