@@ -57,7 +57,6 @@ from quri_chat_core.infrastructure.pydantic_ai_engine import (
     _BASE_SYSTEM_PROMPT,
     _CITATION_MARKER_END,
     _CITATION_MARKER_START,
-    _USER_VISIBLE_TOOLS,
     PydanticAIChatEngine,
 )
 from tests.conftest import make_scripted_chat_model
@@ -123,17 +122,9 @@ def _make_engine(
 
     call_tools に tool 名のリストを指定すると、それらのツールを順に呼ぶ。
     """
-    engine = PydanticAIChatEngine.__new__(PydanticAIChatEngine)
-    engine._figures_enabled = False
-    engine._model = TestModel(call_tools=call_tools or [])  # type: ignore[assignment]
-    engine._tool_factories = tool_factories
-    engine._run_limits = DEFAULT_USAGE_LIMITS
-    engine._extra_tools = ()
-    engine._visible_tools = _USER_VISIBLE_TOOLS
-    engine._extra_instructions = None
-    engine._capabilities = ()
-    engine._trace_sink = None
-    return engine
+    return PydanticAIChatEngine(
+        model=TestModel(call_tools=call_tools or []), tool_factories=tool_factories
+    )
 
 
 def _make_scripted_engine(
@@ -145,23 +136,15 @@ def _make_scripted_engine(
     search_tool_name: str = "keyword_search",
 ) -> PydanticAIChatEngine:
     """検索と回答根拠申告を行う scripted engine を作る。"""
-    tool_factories = _make_tool_factories(blocks, [search_tool_name])
-    engine = PydanticAIChatEngine.__new__(PydanticAIChatEngine)
-    engine._figures_enabled = False
-    engine._model = make_scripted_chat_model(
-        search_tool_name=search_tool_name,
-        answer_type=answer_type,
-        used_block_ids=used_block_ids,
-        result_text=result_text,
-    )  # type: ignore[assignment]
-    engine._tool_factories = tool_factories
-    engine._run_limits = DEFAULT_USAGE_LIMITS
-    engine._extra_tools = ()
-    engine._visible_tools = _USER_VISIBLE_TOOLS
-    engine._extra_instructions = None
-    engine._capabilities = ()
-    engine._trace_sink = None
-    return engine
+    return PydanticAIChatEngine(
+        model=make_scripted_chat_model(
+            search_tool_name=search_tool_name,
+            answer_type=answer_type,
+            used_block_ids=used_block_ids,
+            result_text=result_text,
+        ),
+        tool_factories=_make_tool_factories(blocks, [search_tool_name]),
+    )
 
 
 def _make_message(role: MessageRole, content: str) -> Message:
