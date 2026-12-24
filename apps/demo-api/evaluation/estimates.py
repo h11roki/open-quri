@@ -42,4 +42,4 @@ def wilson_interval(success_count: int, total: int) -> Interval:
     scale = 1 + _Z_95**2 / total
     center = (rate + _Z_95**2 / (2 * total)) / scale
     margin = _Z_95 * math.sqrt(rate * (1 - rate) / total + _Z_95**2 / (4 * total**2)) / scale
-    return Interval(lower=center - margin, upper=center + margin)
+    return Interval(lower=max(0.0, center - margin), upper=min(1.0, center + margin))

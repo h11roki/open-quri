@@ -158,3 +158,33 @@ def test_読めないファイルを渡すと案内を出して終了コード1�
 ) -> None:
     assert _compare(tmp_path, option, str(tmp_path / "missing.json")) == 1
     assert "読めません" in capsys.readouterr().err
+
+
+def test_人が見ていない回答のモデルでは採点器を未確認とする(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agreement = Path(_save_agreement(tmp_path))
+    fields = json.loads(agreement.read_text(encoding="utf-8"))
+    agreement.write_text(json.dumps(fields | {"labeled_model_names": ["other"]}), encoding="utf-8")
+    capsys.readouterr()
+
+    exit_code = _compare(tmp_path, "--lines", str(LINES), "--agreement", str(agreement))
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "後の回答のモデルには人のラベルが無い" in output
+    assert output.count("判定できない（採点器が未確認）") == 2
+
+
+def test_採点していない実行に一致の記録を渡すと採点を案内する(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    agreement = _save_agreement(tmp_path)
+    before, after = _save_runs(tmp_path, 0), _save_runs(tmp_path, 3)
+    for run_dir in (*before, *after):
+        (Path(run_dir) / "judgement.json").unlink()
+
+    exit_code = main(["compare", "--before", *before, "--after", *after, "--agreement", agreement])
+
+    assert exit_code == 1
+    assert "先に judge で採点してください" in capsys.readouterr().err

@@ -110,9 +110,7 @@ def measure_side(runs: Sequence[Run]) -> SideMeasurements:
         return [
             value
             for score in scores
-            for metric in score.metrics
-            if metric.label == label
-            for value in metric.values.values()
+            for value in {metric.label: metric.values for metric in score.metrics}[label].values()
         ]
 
     completed, costs = values("完了まで"), values("1 質問あたりの費用")

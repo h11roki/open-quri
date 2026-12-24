@@ -36,14 +36,21 @@ class RecordError(Exception):
 
 
 class AgreementRecord(FrozenModel):
+    """labeled_model_names は、人が回答を見たモデル。ほかのモデルの採点は確かめていない"""
+
     judge: Judge
+    labeled_model_names: tuple[str, ...]
     correctness: Agreement
     faithfulness: Agreement | None
+
+    def is_usable_for(self, model_name: str) -> bool:
+        return self.correctness.is_usable and model_name in self.labeled_model_names
 
     @classmethod
     def from_report(cls, report: AgreementReport) -> Self:
         return cls(
             judge=report.judge,
+            labeled_model_names=tuple(report.correctness.by_model),
             correctness=report.correctness.overall,
             faithfulness=report.faithfulness.overall if report.faithfulness else None,
         )

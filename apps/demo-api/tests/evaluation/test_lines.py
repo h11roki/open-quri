@@ -151,9 +151,9 @@ def test_採点器が未確認なら正答の線だけを判定しない(is_judg
 
 
 def test_回が3回に満たなければどの線も判定しない() -> None:
-    assert {one.outcome for one in _check(_runs(run_count=2)).values()} == {
-        LineOutcome.NOT_ENOUGH_DATA
-    }
+    runs = _runs(run_count=2, cited_count=1)
+
+    assert {one.outcome for one in _check(runs).values()} == {LineOutcome.NOT_ENOUGH_DATA}
 
 
 @pytest.mark.parametrize(

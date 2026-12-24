@@ -347,19 +347,27 @@ def _compare(
     after = [load_run(run_dir) for run_dir in after_dirs]
     comparison = compare_runs(before=before, after=after)
     judgement = after[0].judgement
-    if agreement and agreement.judge != (judgement.judge if judgement else None):
+    if agreement and not judgement:
+        raise AgreementError("採点していない実行です。先に judge で採点してください")
+    if agreement and judgement and agreement.judge != judgement.judge:
         raise AgreementError("一致の記録と実行の採点で、採点器が違います")
     side = measure_side(after)
     line_results = (
         check_lines(
-            side, lines, is_judge_usable=bool(agreement and agreement.correctness.is_usable)
+            side,
+            lines,
+            is_judge_usable=bool(
+                agreement and agreement.is_usable_for(after[0].manifest.model_name)
+            ),
         )
         if lines
         else None
     )
     sections = (
         format_comparison_table(comparison),
-        format_agreement_summary(agreement.correctness if agreement else None) if judgement else "",
+        format_agreement_summary(agreement, model_name=after[0].manifest.model_name)
+        if judgement
+        else "",
         format_breakdown_table(comparison),
         format_question_changes(comparison),
         format_lines_table(side, line_results) if line_results else "",

@@ -34,4 +34,5 @@ def test_割合の区間は件数が少ないほど広く0と1を超えない() 
 
     assert (few.lower, few.upper) == pytest.approx((0.699, 0.972), abs=0.001)
     assert many.half_width < few.half_width
-    assert wilson_interval(20, 20).upper == pytest.approx(1.0)
+    assert wilson_interval(0, 5).lower == 0
+    assert wilson_interval(5, 5).upper == 1

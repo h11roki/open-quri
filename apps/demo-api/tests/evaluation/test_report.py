@@ -5,10 +5,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from evaluation.comparison import compare_runs
+from evaluation.lines import AcceptanceLines, check_lines, measure_side
 from evaluation.metrics import score_run
 from evaluation.report import (
     format_breakdown_table,
     format_comparison_table,
+    format_lines_table,
     format_question_changes,
     format_run_table,
 )
@@ -268,3 +270,32 @@ def test_前後で回の数が違うときは合格した回数に回の数を�
     )
 
     assert "| a(1/1→1/3、失敗 0/1→1/3) |" in format_question_changes(comparison)
+
+
+def _lines_table(**overrides: object) -> str:
+    runs = [
+        run(
+            [unanswerable("c")],
+            [result("c", answered(completed_s=10.003))],
+            started_at=datetime(2026, 12, 22, hour, tzinfo=UTC),
+            **overrides,
+        )
+        for hour in range(3)
+    ]
+    lines = AcceptanceLines(
+        answerable_pass_rate=0.7,
+        unanswerable_pass_rate=0.8,
+        cited_without_answer_questions=0,
+        completed_p95_s=10,
+        mean_cost_usd=0.001,
+    )
+    side = measure_side(runs)
+    return format_lines_table(side, check_lines(side, lines, is_judge_usable=False))
+
+
+def test_丸めると線と同じに見える値は丸めずに出す() -> None:
+    assert "| 10.003 秒（" in _lines_table()
+
+
+def test_単価が無いモデルでは費用を判定できない理由を出す() -> None:
+    assert "単価の表に無いモデル" in _lines_table(model_name="unknown")

@@ -107,6 +107,7 @@ def test_一致の記録を保存して読むと同じ内容に戻る(tmp_path: 
     assert load_agreement_record(path) == record
     assert record.correctness.match_rate == 1.0
     assert record.faithfulness is None
+    assert record.labeled_model_names == ("us.amazon.nova-lite-v1:0",)
 
 
 @pytest.mark.parametrize("content", ["", "{}", '{"judge": 1}'])

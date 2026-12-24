@@ -18,6 +18,7 @@ from evaluation.estimates import Interval, percentile_95
 from evaluation.lines import LINE_GOALS, GradedGroup, LineOutcome, LineResult, SideMeasurements
 from evaluation.metrics import Goal, Metric, RunScore, Unit
 from evaluation.prices import MODEL_PRICES
+from evaluation.record import AgreementRecord
 from evaluation.run_store import Judge, Run, RunJudgement, RunManifest
 
 _NOT_AVAILABLE = "-"
@@ -163,10 +164,13 @@ def format_agreement_table(report: AgreementReport) -> str:
     return "\n".join(lines)
 
 
-def format_agreement_summary(agreement: Agreement | None) -> str:
-    """正答率の隣に並べる、採点器と人の一致。None なら一致の記録を渡していない"""
-    if agreement is None:
+def format_agreement_summary(record: AgreementRecord | None, *, model_name: str) -> str:
+    """正答率の隣に並べる、採点器と人の一致。record が None なら、一致の記録を渡していない"""
+    if record is None:
         return "採点器と人の一致: 記録なし（正答率は暫定）"
+    if model_name not in record.labeled_model_names:
+        return "採点器と人の一致: 後の回答のモデルには人のラベルが無い（正答率を根拠にしない）"
+    agreement = record.correctness
     usable = "基準に届いた" if agreement.is_usable else "基準に届かない（正答率を根拠にしない）"
     return (
         f"採点器と人の一致: {usable}。ラベル {agreement.label_count} 件、"
@@ -214,19 +218,23 @@ def format_lines_table(side: SideMeasurements, results: Sequence[LineResult]) ->
             f"{cited.answer_count} 件",
         ),
         "completed_p95_s": ("完了までの 95 パーセンタイル", Unit.SECONDS, answered),
-        "mean_cost_usd": ("1 質問あたりの費用の平均", Unit.USD, answered),
+        "mean_cost_usd": (
+            "1 質問あたりの費用の平均",
+            Unit.USD,
+            "単価の表に無いモデル" if side.mean_cost_usd is None else answered,
+        ),
     }
 
     def row(result: LineResult) -> str:
         label, unit, detail = rows[result.name]
+        line = _format_line_value(result.line, unit)
         measured = (
             _NOT_AVAILABLE if result.measured is None else _format_line_value(result.measured, unit)
         )
+        if measured == line and result.measured != result.line:
+            measured = _format_unrounded(result.measured, unit)
         direction = "以上" if LINE_GOALS[result.name] is Goal.INCREASE else "以下"
-        return (
-            f"| {label} | {measured}（{detail}） "
-            f"| {_format_line_value(result.line, unit)} {direction} | {result.outcome.value} |"
-        )
+        return f"| {label} | {measured}（{detail}） | {line} {direction} | {result.outcome.value} |"
 
     is_met = all(result.outcome is LineOutcome.MET for result in results)
     return "\n".join(
@@ -253,6 +261,18 @@ def _format_group(group: GradedGroup) -> str:
 
 def _format_line_value(value: float, unit: Unit) -> str:
     return f"{value:g} 問" if unit is Unit.COUNT else _format_value(value, unit)
+
+
+def _format_unrounded(value: float, unit: Unit) -> str:
+    match unit:
+        case Unit.RATIO:
+            return f"{value * 100:.10g}%"
+        case Unit.COUNT:
+            return f"{value:.10g} 問"
+        case Unit.SECONDS:
+            return f"{value:.10g} 秒"
+        case Unit.USD:
+            return f"${value:.10g}"
 
 
 def _format_ratio(ratio: float | None) -> str:
