@@ -34,8 +34,7 @@ class AgentRunState:
     """エージェント実行中の状態コンテナ。tool が検索結果を蓄積するために使用する。"""
 
     collected_blocks: list[RetrievedBlock] = field(default_factory=list)
-    # tool_call_id ごとの、そのツール呼び出しで返ったチャンク（返った順）。
-    # トレースと、画面に送る検索の結果を公開の教材に絞るのに使う
+    # tool_call_id ごとの、返ったチャンク（返った順）。トレースと、画面に送る結果の絞り込みに使う
     returned_blocks: dict[str, list[RetrievedBlock]] = field(default_factory=dict)
     answer_type: AnswerType | None = None
     used_block_ids: set[UUID] | None = None
