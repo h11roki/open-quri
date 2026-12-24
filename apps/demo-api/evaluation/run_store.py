@@ -113,7 +113,7 @@ class CaseResult(FrozenModel):
 class Judge(FrozenModel):
     """採点器。どれか 1 つでも違えば、採点の結果は比べられない
 
-    prompt_sha256 は、モデルに渡す指示、材料の形、答えの形のハッシュ。
+    prompt_sha256 は、モデルに渡す指示、材料の形、答えの形、正答の合否を決めるコードのハッシュ。
     """
 
     provider: str

@@ -10,8 +10,17 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from evaluation import judge as judge_module
+from evaluation.cases import EvalCase
 from evaluation.judge import JudgeError, identify_judge, judge_run, read_searched_blocks
-from evaluation.run_store import Answered, CaseResult, Failed, Grade, Judged, JudgementFailed
+from evaluation.run_store import (
+    Answered,
+    CaseResult,
+    CriterionJudgement,
+    Failed,
+    Grade,
+    Judged,
+    JudgementFailed,
+)
 from tests.conftest import NN_TEXT, PROB_TEXT
 from tests.evaluation.conftest import (
     JUDGE,
@@ -61,14 +70,138 @@ async def test_正答の採点には要点だけを渡し忠実さの採点に�
     assert "<要点>" not in faithfulness
 
 
-async def test_答えが無い質問は見つからないと伝えたかを別の指示で採点する() -> None:
-    instructions: list[str] = []
+def _reply(answer_of: Callable[[str], dict[str, object]]) -> FunctionModel:
+    """正答の採点には材料ごとに answer_of の答えを、忠実さの採点には合格を返すモデル"""
 
-    def respond(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        instructions.append(info.instructions or "")
-        return ModelResponse(
-            parts=[ToolCallPart(info.output_tools[0].name, {"reason": "理由", "grade": "合格"})]
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        (tool,) = info.output_tools
+        is_faithfulness = "grade" in tool.parameters_json_schema["properties"]
+        answer = (
+            {"reason": "理由", "grade": "合格"}
+            if is_faithfulness
+            else answer_of(str(messages[0].parts))
         )
+        return ModelResponse(parts=[ToolCallPart(tool.name, answer)])
+
+    return FunctionModel(respond)
+
+
+async def _judge_correctness(
+    case: EvalCase, answer_of: Callable[[str], dict[str, object]]
+) -> CriterionJudgement:
+    judged = await judge_run(
+        run([case], [result(case.id, answered())]),
+        judge=JUDGE,
+        model=_reply(answer_of),
+        block_texts={},
+    )
+    return judged.cases[0].correctness
+
+
+@pytest.mark.parametrize(
+    ("relation", "grade"),
+    [
+        ("教材に答えが無いと伝えている", Grade.PASS),
+        ("教材の内容として答えている", Grade.FAIL),
+        ("一般的な知識だと断って答えている", Grade.FAIL),
+        ("何も断らずに答えている", Grade.FAIL),
+        ("決められない", Grade.UNSURE),
+    ],
+)
+async def test_答えが無い質問は教材に無いと伝えた回答だけを合格にする(
+    relation: str, grade: Grade
+) -> None:
+    judgement = await _judge_correctness(
+        unanswerable("a"), lambda _prompt: {"quote": "写した文", "relation": relation}
+    )
+
+    assert judgement == Judged(reason=f"{relation}: 「写した文」", grade=grade)
+
+
+@pytest.mark.parametrize(
+    ("missing", "status", "grade"),
+    [
+        ([], "述べている", Grade.PASS),
+        (["", "なし"], "述べている", Grade.PASS),
+        (["条件"], "述べている", Grade.FAIL),
+        ([], "述べていない", Grade.FAIL),
+        ([], "矛盾している", Grade.FAIL),
+        ([], "決められない", Grade.UNSURE),
+    ],
+)
+async def test_要点は抜けが無く述べているときだけ合格にする(
+    missing: list[str], status: str, grade: Grade
+) -> None:
+    judgement = await _judge_correctness(
+        answerable("a", {1}),
+        lambda _prompt: {"quote": "写した文", "missing": missing, "status": status},
+    )
+
+    shortage = "、回答に無いもの: 条件" if "条件" in missing else ""
+    assert judgement == Judged(
+        reason=f"要点「要点」: {status}: 「写した文」{shortage}", grade=grade
+    )
+
+
+@pytest.mark.parametrize(
+    ("statuses", "grade"),
+    [
+        (("述べている", "述べている"), Grade.PASS),
+        (("述べている", "決められない"), Grade.UNSURE),
+        (("述べていない", "決められない"), Grade.FAIL),
+        (("述べている", "述べていない"), Grade.FAIL),
+    ],
+)
+async def test_要点を1つずつ調べて全部述べているときだけ合格にする(
+    statuses: tuple[str, str], grade: Grade
+) -> None:
+    status_of = dict(zip(("一つ目の要点", "二つ目の要点"), statuses, strict=True))
+    case = answerable("a", {1}, key_points=tuple(status_of))
+
+    def answer_of(prompt: str) -> dict[str, object]:
+        (status,) = (status for point, status in status_of.items() if point in prompt)
+        return {"quote": "", "missing": [], "status": status}
+
+    judgement = await _judge_correctness(case, answer_of)
+
+    assert isinstance(judgement, Judged)
+    assert judgement.grade is grade
+    assert all(point in judgement.reason for point in status_of)
+
+
+async def _judge_when_second_key_point_fails(first_status: str) -> CriterionJudgement:
+    def answer_of(prompt: str) -> dict[str, object]:
+        if "二つ目の要点" in prompt:
+            raise UnauthorizedSSOTokenError
+        return {"quote": "", "missing": [], "status": first_status}
+
+    return await _judge_correctness(
+        answerable("a", {1}, key_points=("一つ目の要点", "二つ目の要点")), answer_of
+    )
+
+
+async def test_採点できなかった要点があり残りを述べていれば採点できなかったと記録する() -> None:
+    assert isinstance(await _judge_when_second_key_point_fails("述べている"), JudgementFailed)
+
+
+async def test_不合格の要点があればほかを採点できなくても不合格とし失敗も理由に残す() -> None:
+    judgement = await _judge_when_second_key_point_fails("述べていない")
+
+    assert isinstance(judgement, Judged)
+    assert judgement.grade is Grade.FAIL
+    assert "採点できなかった要点: UnauthorizedSSOTokenError" in judgement.reason
+
+
+async def test_答えが無い質問と要点を別の指示で採点する() -> None:
+    instructions: list[str] = []
+    grade = judging_model(lambda _prompt: Grade.PASS).function
+    assert grade is not None
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        instructions.append(info.instructions or "")
+        response = grade(messages, info)
+        assert isinstance(response, ModelResponse)
+        return response
 
     await judge_run(
         run([unanswerable("a"), answerable("b", {1})], [result(i, answered()) for i in "ab"]),
@@ -77,9 +210,9 @@ async def test_答えが無い質問は見つからないと伝えたかを別�
         block_texts={},
     )
 
-    no_answer, _, key_points, _ = instructions
-    assert "見つからないと伝えていれば合格" in no_answer
-    assert "要点が全部あり" in key_points
+    no_answer, _, key_point, _ = instructions
+    assert "教材とどう関わるか" in no_answer
+    assert "1 つの要点を、回答が述べているか" in key_point
 
 
 async def test_検索で何も得ていない回答の忠実さの採点には教材が無いと渡す() -> None:
@@ -101,7 +234,8 @@ async def test_採点の理由と合否を回答が出た質問だけ記録し�
 
     assert judged.judge == JUDGE
     assert [case.case_id for case in judged.cases] == ["b"]
-    assert judged.cases[0].correctness == Judged(reason="理由", grade=Grade.FAIL)
+    assert isinstance(judged.cases[0].correctness, Judged)
+    assert judged.cases[0].correctness.grade is Grade.FAIL
     assert judged.cases[0].faithfulness == Judged(reason="理由", grade=Grade.UNSURE)
     assert judged.input_tokens > 0
     assert judged.output_tokens > 0
@@ -148,12 +282,15 @@ async def test_1件も採点できなければ最初の理由を示して止ま�
 
 
 async def test_使ったトークンには決めた形で返らなかった要求も含める() -> None:
+    grade_correctly = judging_model(lambda _prompt: Grade.PASS)
+
     def respond_wrongly_once(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if len(messages) == 1:
             return ModelResponse(parts=[TextPart(content="合格です")])
-        return ModelResponse(
-            parts=[ToolCallPart(info.output_tools[0].name, {"reason": "理由", "grade": "合格"})]
-        )
+        assert grade_correctly.function is not None
+        response = grade_correctly.function(messages, info)
+        assert isinstance(response, ModelResponse)
+        return response
 
     async def tokens(model: FunctionModel) -> int:
         judged = await judge_run(
@@ -164,9 +301,7 @@ async def test_使ったトークンには決めた形で返らなかった要�
         )
         return judged.input_tokens
 
-    assert await tokens(FunctionModel(respond_wrongly_once)) > await tokens(
-        judging_model(lambda _prompt: Grade.PASS)
-    )
+    assert await tokens(FunctionModel(respond_wrongly_once)) > await tokens(grade_correctly)
 
 
 def _run_that_searched(*block_ids: str) -> Answered:
@@ -193,8 +328,18 @@ def test_検索で返ったブロックが索引に無ければ採点しない(i
         )
 
 
-@pytest.mark.parametrize("changed", ["_tagged", "_block_text", "_join_key_points", "_join_blocks"])
-def test_モデルに渡す材料の形が変われば別の採点器とみなす(
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "_tagged",
+        "_block_text",
+        "_join_blocks",
+        "_grade_key_point",
+        "_grade_no_answer",
+        "_combine_key_points",
+    ],
+)
+def test_モデルに渡す材料の形か合否の決め方が変われば別の採点器とみなす(
     changed: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = identify_judge(provider="bedrock", model_name="model")
