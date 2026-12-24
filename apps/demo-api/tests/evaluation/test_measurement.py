@@ -28,6 +28,7 @@ from evaluation.run_store import (
     FailedDirectSearch,
 )
 from src.config import AgentSettings
+from src.infrastructure.embeddings import Embedder
 from src.infrastructure.retrieval.sqlite_retriever import (
     SqliteKeywordRetriever,
     SqliteVectorRetriever,
@@ -49,13 +50,15 @@ async def _measure(
     index_conn: sqlite3.Connection,
     tmp_path: Path,
     case: EvalCase | None = None,
+    *,
+    embedder: Embedder | None = None,
 ) -> Answered | Failed:
     counter = RequestCounter()
     trace_file = tmp_path / "traces.jsonl"
     app = create_app(
         settings.model_copy(update={"quri_trace": True, "quri_trace_file": str(trace_file)}),
         index_conn=index_conn,
-        llm_provider=RequestCountingLlmProvider(FakeLlmProvider(model), counter),
+        llm_provider=RequestCountingLlmProvider(FakeLlmProvider(model, embedder), counter),
     )
     return await measure_chat(
         case or unanswerable("a"),
@@ -195,6 +198,33 @@ async def test_失敗した検索と0件の検索を区別する(
     assert isinstance(measured, Answered)
     assert measured.searches[1].block_ids == ()
     assert measured.failed_search_count == failed_search_count
+
+
+async def test_アプリが先にする検索だけが失敗しても失敗に数える(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    case = unanswerable("a")
+
+    class QuestionRejectingEmbedder(FakeEmbedder):
+        async def embed(self, text: str) -> list[float]:
+            if text == case.question:
+                raise ConnectionError
+            return await super().embed(text)
+
+    measured = await _measure(
+        make_searching_model(),
+        eval_settings,
+        index_conn,
+        tmp_path,
+        case,
+        embedder=QuestionRejectingEmbedder(),
+    )
+
+    assert isinstance(measured, Answered)
+    searched_by_app, searched_by_model = measured.searches
+    assert searched_by_app.block_ids == ()
+    assert searched_by_model.block_ids
+    assert measured.failed_search_count == 1
 
 
 async def test_モデルの失敗は理由と要求の回数を残して失敗として記録する(
