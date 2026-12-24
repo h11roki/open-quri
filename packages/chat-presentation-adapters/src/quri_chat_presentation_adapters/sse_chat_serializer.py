@@ -284,7 +284,8 @@ async def serialize_chat_stream(
         # tool_calls_limit等）共通の例外型のため、メッセージで区別する。会話履歴が肥大化し
         # 1リクエストのinput tokensがper_request_input_tokens_limitを超えた場合のみ、次ターン
         # 以降も必ず再発するため、リトライではなく新しいチャットの開始を促す（#1451）。
-        # それ以外（暴走ループ抑止のrequest_limit等）は一時的な失敗として扱う。
+        # それ以外（暴走ループ抑止のrequest_limit、時間の上限等）は設計どおりの停止なので、
+        # 不具合に見えるinternal_errorではなく、回答を生成できなかったこととして伝える。
         if "per_request_input_tokens_limit" in str(e):
             logger.warning("Per-request input tokens limit exceeded: %s", e)
             for chunk in _emit_error_and_close(
@@ -305,8 +306,8 @@ async def serialize_chat_stream(
             text_ended,
             message_id,
             text_part_id,
-            StreamErrorCode.internal_error,
-            "An unexpected error occurred.",
+            StreamErrorCode.generation_failed,
+            "The answer was stopped because it reached a usage limit.",
         ):
             yield chunk
         return

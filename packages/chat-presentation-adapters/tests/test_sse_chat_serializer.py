@@ -314,21 +314,26 @@ class TestErrorSequence:
         finish = next(e for e in events if e["type"] == "finish")
         assert finish["reason"] == "error"
 
-    async def test_non_per_request_usage_limit_exceeded_falls_back_to_internal_error(
-        self,
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "The next request would exceed the request_limit of 10",
+            "Exceeded the total_tokens_limit of 250000 (total_tokens=250001)",
+            "The answer took longer than the limit of 60.0 seconds",
+        ],
+    )
+    async def test_会話の長さ以外の上限に当たったら回答を生成できなかったと伝える(
+        self, reason: str
     ) -> None:
-        """request_limit等、per_request_input_tokens_limit以外が原因のUsageLimitExceededは
-        「会話が長すぎる」という誤った案内をせず、既存のinternal_errorとして扱う（#1451）。
-        """
+        """「会話が長すぎる」という誤った案内も、不具合に見える案内もしない（#1451）"""
         chunks = await _collect(
             _raising_aiter(
-                [ThreadConfirmed(thread_id=ThreadId(value=uuid4()))],
-                UsageLimitExceeded("The next request would exceed the request_limit of 10"),
+                [ThreadConfirmed(thread_id=ThreadId(value=uuid4()))], UsageLimitExceeded(reason)
             )
         )
         events = _parse(chunks)
         error = next(e for e in events if e["type"] == "error")
-        assert error["errorCode"] == "internal_error"
+        assert error["errorCode"] == "generation_failed"
 
     async def test_start前の例外でも契約を補完して閉じる(self) -> None:
         """ThreadConfirmed 到達前に例外が起きても start 以降を補完する"""
