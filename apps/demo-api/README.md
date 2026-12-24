@@ -252,7 +252,7 @@ data/materials/
   この教材も読んで書かれるので、見せてはいけない教材は索引に入れないでください
   （[ADR 0012](../../docs/adr/0012-visible-materials.md)）
 - 保存済みの会話は、保存したときの `visible` のまま残ります。`visible` を変えたら、索引と一緒に
-  `chat.sqlite` も作り直してください
+  `chat.sqlite` も作り直してください。人に見せる環境は、新しい `chat.sqlite` で始めてください
 - `google_drive_file_id`（任意）を付けると、その教材の閲覧画面に「Colab で開く」導線が出ます
   （`https://colab.research.google.com/drive/{id}` を新規タブで開く）
 
