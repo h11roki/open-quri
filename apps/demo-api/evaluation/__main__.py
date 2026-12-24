@@ -28,7 +28,9 @@ from evaluation.measurement import (
 from evaluation.metrics import DIRECT_SEARCH_TOP_K, score_run
 from evaluation.report import (
     format_agreement_table,
+    format_breakdown_table,
     format_comparison_table,
+    format_question_changes,
     format_run_table,
 )
 from evaluation.run_store import (
@@ -213,6 +215,7 @@ def _run(
     index_conn = connect_index(index_path)
     try:
         embedding_model = llm_provider.create_embedder().model
+        answer_model = llm_provider.create_chat_model(settings.answer_agent_model_name)
         ensure_index_embedding_model(index_conn, embedding_model)
         create_run(
             run_dir,
@@ -226,6 +229,7 @@ def _run(
                 index_sha256=_sha256(index_path),
                 cases_sha256=_sha256(cases_path),
                 citable_evidence=find_citable_evidence(cases, index_conn),
+                temperature=(answer_model.settings or {}).get("temperature", "指定なし"),
             ),
             cases,
         )
@@ -301,7 +305,12 @@ def _compare(before_dirs: list[Path], after_dirs: list[Path]) -> int:
         before=[load_run(run_dir) for run_dir in before_dirs],
         after=[load_run(run_dir) for run_dir in after_dirs],
     )
-    print(format_comparison_table(comparison))
+    sections = (
+        format_comparison_table(comparison),
+        format_breakdown_table(comparison),
+        format_question_changes(comparison),
+    )
+    print("\n\n".join(section for section in sections if section))
     return int(
         any(
             side.failed_question_count or side.failed_search_count or side.failed_judgement_count
