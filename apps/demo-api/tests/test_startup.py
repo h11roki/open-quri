@@ -115,6 +115,7 @@ class TestValidateSettings:
     def test_BedrockではAPIキーがなくても例外なし(self) -> None:
         settings = AgentSettings(
             llm_provider="bedrock",
+            embedding_provider=None,
             openai_api_key="",
             gemini_api_key="",
             answer_agent_model_name="us.amazon.nova-lite-v1:0",
@@ -343,7 +344,7 @@ class TestCreateAppEmbeddingModelCheck:
         assert exc_info.value.expected == GEMINI_EMBEDDING_MODEL
 
     @pytest.mark.usefixtures("isolated_aws")
-    async def test_Geminiの埋め込みで作った索引でもEMBEDDING_PROVIDERを指定すればBedrockで答えられる(
+    async def test_Geminiの埋め込みで作った索引でもEMBEDDING_PROVIDERを指定すればBedrockで起動できる(
         self,
         materials_dir: Path,
         tmp_path: Path,
@@ -356,6 +357,7 @@ class TestCreateAppEmbeddingModelCheck:
         connections.append(conn)
         settings = AgentSettings(
             llm_provider="bedrock",
+            embedding_provider=None,
             gemini_api_key="gemini-fake-key",
             answer_agent_model_name="us.amazon.nova-lite-v1:0",
             chat_db_path=str(tmp_path / "chat.sqlite"),

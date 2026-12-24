@@ -29,7 +29,7 @@ _EMBEDDER_TYPES = {
 class TestCreateLlmProvider:
     def test_OpenAIではOpenAIのチャットモデルと埋め込みを使う(self) -> None:
         provider = create_llm_provider(
-            AgentSettings(llm_provider="openai", openai_api_key="sk-fake")
+            AgentSettings(llm_provider="openai", embedding_provider=None, openai_api_key="sk-fake")
         )
 
         model = provider.create_chat_model("gpt-5.4")
@@ -41,7 +41,9 @@ class TestCreateLlmProvider:
 
     def test_GeminiではGeminiのチャットモデルと埋め込みを使う(self) -> None:
         provider = create_llm_provider(
-            AgentSettings(llm_provider="gemini", gemini_api_key="gemini-fake")
+            AgentSettings(
+                llm_provider="gemini", embedding_provider=None, gemini_api_key="gemini-fake"
+            )
         )
 
         model = provider.create_chat_model("gemini-3.5-flash-lite")
@@ -57,7 +59,9 @@ class TestCreateLlmProvider:
     ) -> None:
         monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
-        provider = create_llm_provider(AgentSettings(llm_provider="bedrock"))
+        provider = create_llm_provider(
+            AgentSettings(llm_provider="bedrock", embedding_provider=None)
+        )
 
         model = provider.create_chat_model("us.amazon.nova-lite-v1:0")
 
@@ -69,7 +73,7 @@ class TestCreateLlmProvider:
 
     @pytest.mark.usefixtures("isolated_aws")
     @pytest.mark.parametrize(
-        ("chat", "embedding"), product(get_args(LlmProviderName), get_args(LlmProviderName))
+        ("chat", "embedding"), list(product(get_args(LlmProviderName), repeat=2))
     )
     def test_回答はLLM_PROVIDER_埋め込みはEMBEDDING_PROVIDERの提供元で作る(
         self,
@@ -107,7 +111,9 @@ class TestCreateEmbedder:
 
     def test_EMBEDDING_PROVIDERがなければLLM_PROVIDERの埋め込みを作る(self) -> None:
         embedder = create_embedder(
-            AgentSettings(llm_provider="gemini", gemini_api_key="gemini-fake")
+            AgentSettings(
+                llm_provider="gemini", embedding_provider=None, gemini_api_key="gemini-fake"
+            )
         )
 
         assert isinstance(embedder, GeminiEmbedder)
