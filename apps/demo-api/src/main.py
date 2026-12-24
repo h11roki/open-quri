@@ -18,6 +18,7 @@ from src.application.chat import ChatUseCase
 from src.config import AgentSettings, LlmProviderName
 from src.infrastructure.catalog_query_service import CatalogQueryService
 from src.infrastructure.chat_db import init_chat_db
+from src.infrastructure.embeddings import MIN_SIMILARITY
 from src.infrastructure.index_db import IndexConnection, connect_index, ensure_index_embedding_model
 from src.infrastructure.llm_provider import LlmProvider, create_llm_provider
 from src.infrastructure.repositories.thread_repository import SqliteThreadRepository
@@ -136,7 +137,9 @@ def create_app(
             ),
         )
         vector_factory = build_retrieval_tool_factory(
-            SqliteVectorRetriever(_index_conn, embedder),
+            SqliteVectorRetriever(
+                _index_conn, embedder, min_similarity=MIN_SIMILARITY.get(embedder.model)
+            ),
             tool_name="vector_search",
             description=(
                 "Search course materials by semantic similarity.\n\nArgs:\n    query: Search query\n"
