@@ -193,6 +193,7 @@ async def get_thread(thread_id: UUID, repo: ThreadRepoDep) -> ThreadDetail:
             else None
         ),
         scope=_domain_scope_to_contract(thread.scope),
+        instructor_questions=[],
     )
 
 
