@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useLayoutEffect } from 'react'
 import { act, render, screen } from '@testing-library/react'
 import { AuthError, LoginRequiredError, useAuth, type Auth } from './auth'
 import { OidcAuthProvider } from './OidcAuthProvider'
@@ -55,7 +55,8 @@ let auth: Auth
 
 function Probe() {
   const value = useAuth()
-  useEffect(() => {
+  // 画面の更新と同じコミットの中で値を渡す。useEffect だと描画のあとに遅れて走り、findByText が画面の状態を見つけた時点で auth がまだ前の値のことがある
+  useLayoutEffect(() => {
     auth = value
   })
   switch (value.status) {
