@@ -18,6 +18,8 @@ from quri_chat_core.domain.errors import ScopeResolutionError
 from quri_chat_core.domain.value_objects.resolved_scope import ResolvedScope
 from quri_chat_core.domain.value_objects.scope import CourseScope, LectureScope, Scope
 
+from src.infrastructure.index_db import IndexConnection
+
 # 教材の改訂日時プレースホルダー（index.sqlite は改訂日を持たない）
 _FIXED_REVISED_AT = datetime(2024, 1, 1, tzinfo=UTC)
 
@@ -43,7 +45,7 @@ class CatalogQueryService:
     すべての公開メソッドは asyncio.to_thread 経由で同期 SQLite を呼び出す。
     """
 
-    def __init__(self, conn: sqlite3.Connection, *, public_base_url: str):
+    def __init__(self, conn: IndexConnection, *, public_base_url: str):
         self._conn = conn
         self._public_base_url = public_base_url.rstrip("/")
 
@@ -97,15 +99,13 @@ class CatalogQueryService:
     # ──────────────────────────────────────────────────────
 
     def _get_courses_sync(self) -> list[CourseWithLectures]:
-        courses = self._conn.execute(
-            "SELECT slug, title FROM courses ORDER BY position ASC"
-        ).fetchall()
+        courses = self._conn.execute("SELECT slug, title FROM courses ORDER BY position ASC")
         result: list[CourseWithLectures] = []
         for c in courses:
             lectures = self._conn.execute(
                 "SELECT slug, title FROM lectures WHERE course_slug = ? ORDER BY position ASC",
                 (c["slug"],),
-            ).fetchall()
+            )
             result.append(
                 CourseWithLectures(
                     slug=c["slug"],
@@ -120,9 +120,7 @@ class CatalogQueryService:
         return result
 
     def _get_course_sync(self, slug: str) -> CourseDetail | None:
-        row = self._conn.execute(
-            "SELECT slug, title FROM courses WHERE slug = ?", (slug,)
-        ).fetchone()
+        row = self._conn.execute_one("SELECT slug, title FROM courses WHERE slug = ?", (slug,))
         if row is None:
             return None
         return CourseDetail(
@@ -137,21 +135,19 @@ class CatalogQueryService:
 
     def _get_lectures_sync(self, course_slug: str) -> list[LectureListItem] | None:
         # コースが存在するか確認
-        if not self._conn.execute(
-            "SELECT 1 FROM courses WHERE slug = ?", (course_slug,)
-        ).fetchone():
+        if not self._conn.execute_one("SELECT 1 FROM courses WHERE slug = ?", (course_slug,)):
             return None
         rows = self._conn.execute(
             "SELECT slug, title FROM lectures WHERE course_slug = ? ORDER BY position ASC",
             (course_slug,),
-        ).fetchall()
+        )
         return [LectureListItem(slug=r["slug"], title=r["title"], scheduled_at=None) for r in rows]
 
     def _get_lecture_sync(self, course_slug: str, lecture_slug: str) -> LectureDetail | None:
-        row = self._conn.execute(
+        row = self._conn.execute_one(
             "SELECT slug, title FROM lectures WHERE course_slug = ? AND slug = ?",
             (course_slug, lecture_slug),
-        ).fetchone()
+        )
         if row is None:
             return None
         return LectureDetail(
@@ -184,13 +180,11 @@ class CatalogQueryService:
         )
 
     def _get_materials_by_course_sync(self, course_slug: str) -> list[MaterialListItem] | None:
-        if not self._conn.execute(
-            "SELECT 1 FROM courses WHERE slug = ?", (course_slug,)
-        ).fetchone():
+        if not self._conn.execute_one("SELECT 1 FROM courses WHERE slug = ?", (course_slug,)):
             return None
-        course_row = self._conn.execute(
+        course_row = self._conn.execute_one(
             "SELECT title FROM courses WHERE slug = ?", (course_slug,)
-        ).fetchone()
+        )
         course_title = course_row["title"] if course_row else None
         rows = self._conn.execute(
             """
@@ -203,7 +197,7 @@ class CatalogQueryService:
             ORDER BY m.position ASC
             """,
             (course_slug,),
-        ).fetchall()
+        )
         return [
             self._material_list_item_from_row(r, course_title, r["lecture_title"]) for r in rows
         ]
@@ -211,15 +205,15 @@ class CatalogQueryService:
     def _get_materials_by_lecture_sync(
         self, course_slug: str, lecture_slug: str
     ) -> list[MaterialListItem] | None:
-        lec_row = self._conn.execute(
+        lec_row = self._conn.execute_one(
             "SELECT title FROM lectures WHERE course_slug = ? AND slug = ?",
             (course_slug, lecture_slug),
-        ).fetchone()
+        )
         if lec_row is None:
             return None
-        course_row = self._conn.execute(
+        course_row = self._conn.execute_one(
             "SELECT title FROM courses WHERE slug = ?", (course_slug,)
-        ).fetchone()
+        )
         course_title = course_row["title"] if course_row else None
         rows = self._conn.execute(
             """
@@ -229,11 +223,11 @@ class CatalogQueryService:
             ORDER BY position ASC
             """,
             (course_slug, lecture_slug),
-        ).fetchall()
+        )
         return [self._material_list_item_from_row(r, course_title, lec_row["title"]) for r in rows]
 
     def _get_material_sync(self, material_id: UUID) -> MaterialDetail | None:
-        row = self._conn.execute(
+        row = self._conn.execute_one(
             """
             SELECT m.id, m.title, m.file_name, m.visible, m.position,
                    m.course_slug, m.lecture_slug, m.google_drive_file_id
@@ -241,7 +235,7 @@ class CatalogQueryService:
             WHERE m.id = ?
             """,
             (str(material_id),),
-        ).fetchone()
+        )
         if row is None:
             return None
         content_url = self._content_url(row["file_name"])
@@ -266,9 +260,9 @@ class CatalogQueryService:
 
     def _resolve_scope_sync(self, scope: Scope) -> ResolvedScope:
         """同期スコープ解決"""
-        course_row = self._conn.execute(
+        course_row = self._conn.execute_one(
             "SELECT title FROM courses WHERE slug = ?", (scope.course_slug,)
-        ).fetchone()
+        )
         if course_row is None:
             raise ScopeResolutionError("コース", scope.course_slug)
 
@@ -280,10 +274,10 @@ class CatalogQueryService:
 
         # LectureScope
         lec_scope: LectureScope = scope  # type: ignore[assignment]
-        lec_row = self._conn.execute(
+        lec_row = self._conn.execute_one(
             "SELECT title FROM lectures WHERE course_slug = ? AND slug = ?",
             (lec_scope.course_slug, lec_scope.lecture_slug),
-        ).fetchone()
+        )
         if lec_row is None:
             raise ScopeResolutionError("講義", lec_scope.lecture_slug)
 

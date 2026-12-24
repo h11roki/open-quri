@@ -10,6 +10,7 @@ from pathlib import Path
 from src.infrastructure.embeddings import Embedder
 from src.infrastructure.index_db import (
     EmbeddingModel,
+    IndexConnection,
     IndexEmbeddingModelMismatchError,
     connect_index,
     create_index_schema,
@@ -63,7 +64,7 @@ def _ensure_output_is_free(output_path: Path) -> None:
 
 
 def _create_partial_index(
-    source: sqlite3.Connection, partial_path: Path, embedding_model: EmbeddingModel
+    source: IndexConnection, partial_path: Path, embedding_model: EmbeddingModel
 ) -> None:
     """途中のファイルを作る。写し終える前に止まったものを続きと取り違えないよう、最後に名前を付ける"""
     unfinished_path = partial_path.with_name(f"{partial_path.name}.unfinished")
@@ -79,7 +80,7 @@ def _create_partial_index(
     unfinished_path.rename(partial_path)
 
 
-def _copy_table(source: sqlite3.Connection, target: sqlite3.Connection, table: str) -> None:
+def _copy_table(source: IndexConnection, target: sqlite3.Connection, table: str) -> None:
     columns = _column_names(target, table)
     target.executemany(
         f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
@@ -88,7 +89,7 @@ def _copy_table(source: sqlite3.Connection, target: sqlite3.Connection, table: s
 
 
 async def _embed_remaining_chunks(
-    source: sqlite3.Connection, partial_path: Path, embedder: Embedder
+    source: IndexConnection, partial_path: Path, embedder: Embedder
 ) -> int:
     chunks = [tuple(row) for row in source.execute(_SELECT_CHUNKS)]
     partial = sqlite3.connect(partial_path)
@@ -118,7 +119,7 @@ async def _embed_remaining_chunks(
 
 
 def _count_saved_chunks(
-    source: sqlite3.Connection,
+    source: IndexConnection,
     partial: sqlite3.Connection,
     partial_path: Path,
     chunks: list[tuple],
@@ -148,7 +149,9 @@ def _column_names(conn: sqlite3.Connection, table: str) -> list[str]:
     return [name for _, name, *_ in conn.execute(f"PRAGMA table_info({table})")]
 
 
-def _table_rows(conn: sqlite3.Connection, table: str, columns: list[str]) -> list[tuple]:
+def _table_rows(
+    conn: IndexConnection | sqlite3.Connection, table: str, columns: list[str]
+) -> list[tuple]:
     rows = conn.execute(f"SELECT {', '.join(columns)} FROM {table} ORDER BY rowid")
     return [tuple(row) for row in rows]
 

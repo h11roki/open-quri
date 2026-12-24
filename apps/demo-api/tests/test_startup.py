@@ -1,7 +1,6 @@
 """起動時設定検証のテスト"""
 
 import json
-import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +21,7 @@ from src.infrastructure.embeddings import (
 from src.infrastructure.index_builder import build_index
 from src.infrastructure.index_db import (
     EmbeddingModel,
+    IndexConnection,
     IndexEmbeddingModelMismatchError,
     IndexNotFoundError,
     connect_index,
@@ -32,7 +32,7 @@ from tests.conftest import FakeEmbedder
 
 async def _connect_index_built_with(
     model: EmbeddingModel, materials_dir: Path, tmp_path: Path
-) -> sqlite3.Connection:
+) -> IndexConnection:
     """model で埋め込んだことにした索引を作って接続する"""
     path = tmp_path / f"{model.name}.sqlite"
     await build_index(materials_dir, path, FakeEmbedder(model))
@@ -40,8 +40,8 @@ async def _connect_index_built_with(
 
 
 @pytest.fixture
-def connections() -> Iterator[list[sqlite3.Connection]]:
-    opened: list[sqlite3.Connection] = []
+def connections() -> Iterator[list[IndexConnection]]:
+    opened: list[IndexConnection] = []
     yield opened
     for conn in opened:
         conn.close()
@@ -172,7 +172,7 @@ class TestCreateAppStartupValidation:
     def test_フェイクエンジンとindex_connを注入すると起動できる(
         self,
         agent_settings: AgentSettings,
-        index_conn: sqlite3.Connection,
+        index_conn: IndexConnection,
     ) -> None:
         """fake engine + index_conn があれば OPENAI_API_KEY があれば起動できる。"""
         from tests.conftest import FakeChatEngine
@@ -227,7 +227,7 @@ class TestCreateAppEmbeddingModelCheck:
     """索引と検索の埋め込みモデルの照合（チャットエンジンを組み立てるとき）"""
 
     async def test_Geminiの埋め込みで作った索引ならGEMINI_API_KEYだけで起動できる(
-        self, materials_dir: Path, tmp_path: Path, connections: list[sqlite3.Connection]
+        self, materials_dir: Path, tmp_path: Path, connections: list[IndexConnection]
     ) -> None:
         conn = await _connect_index_built_with(GEMINI_EMBEDDING_MODEL, materials_dir, tmp_path)
         connections.append(conn)
@@ -244,7 +244,7 @@ class TestCreateAppEmbeddingModelCheck:
         assert app is not None
 
     async def test_OpenAIの埋め込みで作った索引はOpenAIのキーで従来どおり起動できる(
-        self, materials_dir: Path, tmp_path: Path, connections: list[sqlite3.Connection]
+        self, materials_dir: Path, tmp_path: Path, connections: list[IndexConnection]
     ) -> None:
         conn = await _connect_index_built_with(OPENAI_EMBEDDING_MODEL, materials_dir, tmp_path)
         connections.append(conn)
@@ -260,7 +260,7 @@ class TestCreateAppEmbeddingModelCheck:
 
     @pytest.mark.usefixtures("isolated_aws")
     async def test_AWSの認証情報がなければBedrockでは起動に失敗しログインの方法を示す(
-        self, materials_dir: Path, tmp_path: Path, connections: list[sqlite3.Connection]
+        self, materials_dir: Path, tmp_path: Path, connections: list[IndexConnection]
     ) -> None:
         conn = await _connect_index_built_with(BEDROCK_EMBEDDING_MODEL, materials_dir, tmp_path)
         connections.append(conn)
@@ -274,7 +274,7 @@ class TestCreateAppEmbeddingModelCheck:
             create_app(settings, index_conn=conn)
 
     async def test_OpenAIの埋め込みで作った索引をGeminiで検索しようとすると起動に失敗する(
-        self, materials_dir: Path, tmp_path: Path, connections: list[sqlite3.Connection]
+        self, materials_dir: Path, tmp_path: Path, connections: list[IndexConnection]
     ) -> None:
         conn = await _connect_index_built_with(OPENAI_EMBEDDING_MODEL, materials_dir, tmp_path)
         connections.append(conn)

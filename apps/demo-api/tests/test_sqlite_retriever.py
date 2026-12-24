@@ -8,6 +8,7 @@ import pytest
 from src.infrastructure.index_builder import block_uuid, material_uuid
 from src.infrastructure.index_db import (
     EmbeddingModel,
+    IndexConnection,
     IndexEmbeddingModelMismatchError,
     IndexNotFoundError,
     IndexSchemaMismatchError,
@@ -23,7 +24,7 @@ from tests.conftest import FAKE_EMBEDDING_MODEL, NN_TEXT, FakeEmbedder
 
 class TestSqliteKeywordRetriever:
     async def test_キーワード一致ブロックを完全なフィールドで返す(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
@@ -45,7 +46,7 @@ class TestSqliteKeywordRetriever:
         assert block.page_number is None
 
     async def test_複数トークンは_OR_マッチしヒット数の多いブロックが先になる(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
@@ -59,7 +60,7 @@ class TestSqliteKeywordRetriever:
         assert top.lecture_slug == "cv"
 
     async def test_ダブルクォートのフレーズは語順を保持して一致する(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
@@ -71,7 +72,7 @@ class TestSqliteKeywordRetriever:
         assert reversed_phrase == []
 
     async def test_コーススコープ外のブロックは返らずフォールバックもしない(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
@@ -79,7 +80,7 @@ class TestSqliteKeywordRetriever:
 
         assert results == []
 
-    async def test_講義スコープで教材が絞り込まれる(self, index_conn: sqlite3.Connection) -> None:
+    async def test_講義スコープで教材が絞り込まれる(self, index_conn: IndexConnection) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
         results = await retriever.search("ニューラル", course_slug="ml-basics", lecture_slug="nn")
@@ -87,18 +88,18 @@ class TestSqliteKeywordRetriever:
         assert len(results) >= 1
         assert all(b.lecture_slug == "nn" for b in results)
 
-    async def test_ヒットゼロ件では空リストを返す(self, index_conn: sqlite3.Connection) -> None:
+    async def test_ヒットゼロ件では空リストを返す(self, index_conn: IndexConnection) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
         assert await retriever.search("存在しないトピック九十九") == []
 
-    async def test_空クエリでは空リストを返す(self, index_conn: sqlite3.Connection) -> None:
+    async def test_空クエリでは空リストを返す(self, index_conn: IndexConnection) -> None:
         retriever = SqliteKeywordRetriever(index_conn)
 
         assert await retriever.search("   ") == []
 
     async def test_非公開教材も検索結果には含まれ_visible_フラグで区別される(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         # 検索層では visible フィルタを行わない（出典表示の境界はエンジン側）。
         # matsuolab/quri の infra/CLAUDE.md "Chat RAG: visible Semantics" 参照。
@@ -111,7 +112,7 @@ class TestSqliteKeywordRetriever:
 
 
 class TestSqliteVectorRetriever:
-    async def test_類似ブロックがスコア降順で返る(self, index_conn: sqlite3.Connection) -> None:
+    async def test_類似ブロックがスコア降順で返る(self, index_conn: IndexConnection) -> None:
         retriever = SqliteVectorRetriever(index_conn, FakeEmbedder(), top_k=3)
 
         # フェイク埋め込みはトライグラム重なりベースのため、教材文と十分に
@@ -127,7 +128,7 @@ class TestSqliteVectorRetriever:
         assert scores == sorted(scores, reverse=True)
 
     async def test_チャンク一致がブロック全文に展開される(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         # NN_TEXT は 1 ブロック（512 トークン以内）だが、チャンク（150 トークン）には
         # 複数に分割される。返る content はチャンクではなくブロック全文であること。
@@ -143,11 +144,11 @@ class TestSqliteVectorRetriever:
         chunk_count = index_conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE block_id = ?",
             (str(nn_blocks[0].block_id),),
-        ).fetchone()[0]
+        )[0][0]
         assert chunk_count >= 2, "前提: ブロックは複数チャンクに分割されていること"
 
     async def test_スコープ外のチャンクは返らずフォールバックもしない(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         retriever = SqliteVectorRetriever(index_conn, FakeEmbedder(), top_k=3)
 
@@ -157,7 +158,7 @@ class TestSqliteVectorRetriever:
 
         assert all(b.course_slug == "stats" for b in results)
 
-    async def test_top_k_で件数が制限される(self, index_conn: sqlite3.Connection) -> None:
+    async def test_top_k_で件数が制限される(self, index_conn: IndexConnection) -> None:
         retriever = SqliteVectorRetriever(index_conn, FakeEmbedder(), top_k=2)
 
         results = await retriever.search("学習")
@@ -206,11 +207,11 @@ class TestConnectIndex:
 
 
 class TestEnsureIndexEmbeddingModel:
-    def test_索引と同じ埋め込みモデルなら通る(self, index_conn: sqlite3.Connection) -> None:
+    def test_索引と同じ埋め込みモデルなら通る(self, index_conn: IndexConnection) -> None:
         ensure_index_embedding_model(index_conn, FAKE_EMBEDDING_MODEL)  # 例外なし
 
     def test_埋め込みモデルが違う場合は両方のモデル名と直し方を示すエラーになる(
-        self, index_conn: sqlite3.Connection
+        self, index_conn: IndexConnection
     ) -> None:
         gemini = EmbeddingModel(name="gemini-embedding-001", dimensions=768)
 
@@ -224,9 +225,7 @@ class TestEnsureIndexEmbeddingModel:
         assert "build_index.py" in message
         assert "reembed_index.py" in message
 
-    def test_同じモデル名でも次元数が違えばエラーになる(
-        self, index_conn: sqlite3.Connection
-    ) -> None:
+    def test_同じモデル名でも次元数が違えばエラーになる(self, index_conn: IndexConnection) -> None:
         other_dimensions = EmbeddingModel(
             name=FAKE_EMBEDDING_MODEL.name, dimensions=FAKE_EMBEDDING_MODEL.dimensions * 2
         )

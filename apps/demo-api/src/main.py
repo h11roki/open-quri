@@ -1,6 +1,5 @@
 """Composition Root - アプリケーションエントリーポイント"""
 
-import sqlite3
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,7 +18,7 @@ from src.application.chat import ChatUseCase
 from src.config import AgentSettings, LlmProviderName
 from src.infrastructure.catalog_query_service import CatalogQueryService
 from src.infrastructure.chat_db import init_chat_db
-from src.infrastructure.index_db import connect_index, ensure_index_embedding_model
+from src.infrastructure.index_db import IndexConnection, connect_index, ensure_index_embedding_model
 from src.infrastructure.llm_provider import LlmProvider, create_llm_provider
 from src.infrastructure.repositories.thread_repository import SqliteThreadRepository
 from src.infrastructure.retrieval.sqlite_retriever import (
@@ -75,7 +74,7 @@ def create_app(
     settings: AgentSettings | None = None,
     *,
     chat_engine: ChatEngine | None = None,
-    index_conn: sqlite3.Connection | None = None,
+    index_conn: IndexConnection | None = None,
     llm_provider: LlmProvider | None = None,
 ) -> FastAPI:
     """FastAPI アプリを生成する。
@@ -99,7 +98,7 @@ def create_app(
     validate_settings(settings)
 
     # 索引 DB 接続
-    _index_conn: sqlite3.Connection
+    _index_conn: IndexConnection
     if index_conn is not None:
         _index_conn = index_conn
     else:

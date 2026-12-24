@@ -5,7 +5,6 @@ BedrockEmbedder)を使い、Bedrock の HTTP だけを差し替える。
 """
 
 import json
-import sqlite3
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -16,7 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from src.config import AgentSettings
 from src.infrastructure.embeddings import BEDROCK_EMBEDDING_MODEL
 from src.infrastructure.index_builder import build_index
-from src.infrastructure.index_db import connect_index
+from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import BedrockLlmProvider
 from src.main import create_app
 from tests.conftest import FakeEmbedder, parse_sse_events
@@ -27,9 +26,7 @@ _SEARCH = ("vector_search", {"query": "パーセプトロン"})
 
 
 @pytest.fixture
-async def bedrock_index_conn(
-    materials_dir: Path, tmp_path: Path
-) -> AsyncIterator[sqlite3.Connection]:
+async def bedrock_index_conn(materials_dir: Path, tmp_path: Path) -> AsyncIterator[IndexConnection]:
     path = tmp_path / "bedrock-index.sqlite"
     await build_index(materials_dir, path, FakeEmbedder(BEDROCK_EMBEDDING_MODEL))
     conn = connect_index(path)
@@ -38,7 +35,7 @@ async def bedrock_index_conn(
 
 
 async def _post_chat(
-    api: FakeBedrockApi, index_conn: sqlite3.Connection, tmp_path: Path
+    api: FakeBedrockApi, index_conn: IndexConnection, tmp_path: Path
 ) -> list[dict]:
     settings = AgentSettings(
         llm_provider="bedrock",
@@ -65,11 +62,11 @@ async def _post_chat(
 
 class TestBedrockChat:
     async def test_教材を検索し整形した回答が出典つきで返る(
-        self, bedrock_index_conn: sqlite3.Connection, tmp_path: Path
+        self, bedrock_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         block_id = bedrock_index_conn.execute(
             "SELECT id FROM blocks WHERE content LIKE 'ニューラルネットワークは%'"
-        ).fetchone()["id"]
+        )[0]["id"]
         basis = ("record_answer_basis", {"answer_type": "grounded", "used_block_ids": [block_id]})
         api = FakeBedrockApi(
             [
@@ -97,7 +94,7 @@ class TestBedrockChat:
         )
 
     async def test_モデルを使う権限がなければ応答を生成できなかったエラーになる(
-        self, bedrock_index_conn: sqlite3.Connection, tmp_path: Path
+        self, bedrock_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         api = FakeBedrockApi(denied_paths=("converse-stream",))
 
@@ -108,7 +105,7 @@ class TestBedrockChat:
         assert events[-1] == {"type": "finish", "reason": "error"}
 
     async def test_使用中に認証が切れると予期しないエラーになる(
-        self, bedrock_index_conn: sqlite3.Connection, tmp_path: Path
+        self, bedrock_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         api = FakeBedrockApi([UnauthorizedSSOTokenError()])
 
@@ -119,7 +116,7 @@ class TestBedrockChat:
         assert events[-1] == {"type": "finish", "reason": "error"}
 
     async def test_質問の埋め込みに失敗しても検索失敗をモデルに伝えて回答は返る(
-        self, bedrock_index_conn: sqlite3.Connection, tmp_path: Path
+        self, bedrock_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         api = FakeBedrockApi(
             [model_turn(tool=_SEARCH), model_turn("教材を検索できませんでした。")],
