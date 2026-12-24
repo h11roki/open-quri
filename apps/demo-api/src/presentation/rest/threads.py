@@ -105,7 +105,7 @@ async def list_threads(
     )
 
 
-@router.get("/{thread_id}")
+@router.get("/{thread_id}", response_model_exclude_unset=True)
 async def get_thread(thread_id: UUID, repo: ThreadRepoDep) -> ThreadDetail:
     """スレッド詳細を取得する"""
     thread = await repo.get_thread_by_external_id(ThreadId(value=thread_id), SINGLE_USER)
@@ -193,6 +193,7 @@ async def get_thread(thread_id: UUID, repo: ThreadRepoDep) -> ThreadDetail:
             else None
         ),
         scope=_domain_scope_to_contract(thread.scope),
+        instructor_questions=[],
     )
 
 
