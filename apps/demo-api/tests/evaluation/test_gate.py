@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import cache
 
 import pytest
 
@@ -152,6 +153,12 @@ def make_record(
     )
 
 
+@cache
+def passing_record() -> GateRecord:
+    """区間の計算が重いので、変えないテストどうしで使い回す"""
+    return make_record()
+
+
 def _decide(record: GateRecord) -> GateDecision:
     return decide_gate(record, policy=POLICY, floor=FLOOR)
 
@@ -172,7 +179,7 @@ def _cautions(record: GateRecord) -> str:
 
 
 def test_退行ケースも全件も下がっていなければ通す() -> None:
-    decision = _decide(make_record())
+    decision = _decide(passing_record())
 
     assert decision.is_passed
     assert decision.findings == ()
@@ -260,13 +267,13 @@ def test_採点できない回が残って合否が決まらない退行ケー�
 def test_退行ケースが一覧とそろっていなければ止める() -> None:
     policy = POLICY.model_copy(update={"regression_case_ids": (*REGRESSION_IDS, "a2")})
 
-    decision = decide_gate(make_record(), policy=policy, floor=FLOOR)
+    decision = decide_gate(passing_record(), policy=policy, floor=FLOOR)
 
     assert "退行ケースが一覧と違う" in _messages(decision.findings, Severity.STOP)
 
 
 def test_段階2を測っていなければ止める() -> None:
-    record = make_record().model_copy(update={"full_set": None})
+    record = passing_record().model_copy(update={"full_set": None})
 
     assert "調整用の全件を測っていない" in _stops(record)
 
@@ -363,7 +370,7 @@ def test_調整用と違う評価セットで測った記録を止める() -> No
     fewer = POLICY.model_copy(update={"case_count": 41})
 
     for one in (policy, fewer):
-        decision = decide_gate(make_record(), policy=one, floor=FLOOR)
+        decision = decide_gate(passing_record(), policy=one, floor=FLOOR)
         assert "調整用の評価セットと違う" in _messages(decision.findings, Severity.STOP)
 
 
@@ -379,7 +386,7 @@ def test_段階1と段階2の条件が違えば止める(overrides: dict) -> Non
 
 
 def test_段階1と段階2のコードが違えば止める() -> None:
-    record = make_record()
+    record = passing_record()
     regression = record.regression.model_copy(update={"fingerprint": "older"})
 
     assert "段階 1 と 2 で測った条件が違う" in _stops(

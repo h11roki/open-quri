@@ -37,6 +37,10 @@ class Stage(Enum):
     FULL_SET = "段階 2"
 
 
+class GateError(Exception):
+    """品質ゲートに渡せない組み合わせの実行"""
+
+
 @dataclass(frozen=True)
 class Finding:
     severity: Severity
@@ -54,6 +58,22 @@ class GateDecision:
     @property
     def is_passed(self) -> bool:
         return all(one.severity is not Severity.STOP for one in self.findings)
+
+
+def record_regression(runs: Sequence[Run], *, fingerprint: str) -> RegressionRecord:
+    """
+    Raises:
+        GateError: 質問、コミット、モデル、索引、採点器などのどれかが違う実行が混ざっている
+    """
+    sides = [SideRecord.from_runs([run]) for run in runs]
+    if (
+        any(run.cases != runs[0].cases for run in runs)
+        or len({(side.git_commit, side.judge, _conditions(side)) for side in sides}) > 1
+    ):
+        raise GateError("退行ケースの実行に、条件の違うものが混ざっています")
+    return RegressionRecord(
+        fingerprint=fingerprint, side=SideRecord.from_runs(runs), cases=measure_regression(runs)
+    )
 
 
 def measure_regression(runs: Sequence[Run]) -> tuple[RegressionCaseRecord, ...]:

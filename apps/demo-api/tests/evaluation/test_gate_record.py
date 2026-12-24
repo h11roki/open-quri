@@ -9,7 +9,7 @@ import pytest
 from evaluation.gate_record import GateRecord, GateRecordError, parse_gate_record, save_gate_record
 from evaluation.run_store import Grade
 from tests.evaluation.conftest import answered
-from tests.evaluation.test_gate import CASES, make_record, make_run, regression_runs
+from tests.evaluation.test_gate import CASES, make_record, make_run, passing_record, regression_runs
 
 
 def test_記録を保存して読むと同じ内容に戻る(tmp_path: Path) -> None:
@@ -67,7 +67,7 @@ def _is_uuid(text: str) -> bool:
     ],
 )
 def test_どの階層にも自由な文の項目を足せない(path: tuple[str | int, ...]) -> None:
-    fields = json.loads(make_record().model_dump_json())
+    fields = json.loads(passing_record().model_dump_json())
     target = fields
     for key in path:
         target = target[key]
@@ -88,4 +88,4 @@ def test_JSONでない記録を断る() -> None:
 
 def test_書けない場所を案内する(tmp_path: Path) -> None:
     with pytest.raises(GateRecordError, match="書けません"):
-        save_gate_record(tmp_path / "missing" / "record.json", make_record())
+        save_gate_record(tmp_path / "missing" / "record.json", passing_record())

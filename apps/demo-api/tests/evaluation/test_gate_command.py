@@ -1,0 +1,240 @@
+"""品質ゲートのコマンドの通しテスト"""
+
+import hashlib
+import json
+import subprocess
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+from evaluation.__main__ import main
+from evaluation.gate_record import parse_gate_record
+from evaluation.run_store import (
+    Grade,
+    Run,
+    append_result,
+    create_run,
+    load_run,
+    save_judgement,
+)
+from src.config import AgentSettings
+from tests.evaluation.conftest import FakeLlmProvider, make_searching_model
+from tests.evaluation.test_gate import FLOOR, POLICY, full_runs, regression_runs
+
+HEAD = subprocess.run(
+    ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True
+).stdout.strip()
+
+
+def _save(parent: Path, name: str, runs: Sequence[Run], **manifest: object) -> list[str]:
+    paths = []
+    for position, one in enumerate(runs):
+        run_dir = parent / f"{name}{position}"
+        create_run(
+            run_dir,
+            one.manifest.model_copy(update={"git_commit": HEAD} | manifest),
+            one.cases,
+        )
+        for result in one.results:
+            append_result(run_dir, result)
+        assert one.judgement
+        save_judgement(run_dir, one.judgement)
+        paths.append(str(run_dir))
+    return paths
+
+
+def _gate(
+    tmp_path: Path,
+    *,
+    regression: Sequence[Run] | None = None,
+    after: Sequence[Run] | None = None,
+    has_full_set: bool = True,
+    regression_manifest: Mapping[str, object] | None = None,
+) -> int:
+    policy, floor = tmp_path / "policy.json", tmp_path / "floor.json"
+    policy.write_text(POLICY.model_dump_json(), encoding="utf-8")
+    floor.write_text(FLOOR.model_dump_json(), encoding="utf-8")
+    full_set = (
+        (
+            *("--before", *_save(tmp_path, "before", full_runs(0))),
+            *("--after", *_save(tmp_path, "after", after or full_runs(10))),
+        )
+        if has_full_set
+        else ()
+    )
+    return main(
+        [
+            "gate",
+            *("--policy", str(policy), "--floor", str(floor)),
+            *("--record", str(tmp_path / "record.json")),
+            "--regression",
+            *_save(
+                tmp_path,
+                "regression",
+                regression or regression_runs(),
+                **(regression_manifest or {}),
+            ),
+            *full_set,
+        ]
+    )
+
+
+def test_通す変更は終了コード0で_記録と実測の表を残す(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = _gate(tmp_path)
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "品質ゲート: 通す" in output
+    assert "| a0 | 1 か所で答えられる | 3/3 | 0 | 0 | - |" in output
+    assert "正答率: 前 100.0% → 後 100.0%" in output
+    assert "| 後だけの、答えがある質問の正答率 | 100.0%" in output
+    record = parse_gate_record((tmp_path / "record.json").read_text(encoding="utf-8"))
+    assert record.full_set
+    assert len(record.regression.fingerprint) == 64
+    assert record.full_set.before_fingerprint == record.regression.fingerprint
+
+
+def test_落ちた退行ケースがあれば終了コード1で_段階とルールを出し_記録も残す(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = _gate(
+        tmp_path, regression=regression_runs(*[{"a0": Grade.FAIL}] * 3), has_full_set=False
+    )
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "品質ゲート: 止める" in output
+    assert "| 止める | 段階 1 | 退行ケース 3 件中 1 件が落ちた: a0" in output
+    assert "| 止める | 段階 2 | 調整用の全件を測っていない |" in output
+    assert (
+        parse_gate_record((tmp_path / "record.json").read_text(encoding="utf-8")).full_set is None
+    )
+
+
+@pytest.mark.parametrize("side", ["--before", "--after"])
+def test_前と後の片方だけを渡すと断る(
+    side: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs = _save(tmp_path, "run", regression_runs())
+
+    with pytest.raises(SystemExit) as error:
+        main(["gate", "--regression", *runs, side, *runs])
+
+    assert error.value.code == 2
+    assert "--before と --after" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("manifest", "message"),
+    [
+        ({"uncommitted_changes": True}, "未コミットの変更"),
+        ({"git_commit": "0" * 40}, "git"),
+    ],
+)
+def test_測ったコードを確かめられない実行を断り_記録を書かない(
+    manifest: dict, message: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = _gate(tmp_path, regression_manifest=manifest, has_full_set=False)
+
+    assert exit_code == 1
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "record.json").exists()
+
+
+def test_退行ケースの実行に条件の違うものが混ざれば断る(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first, second, third = regression_runs()
+    other = Run(
+        manifest=third.manifest.model_copy(update={"model_name": "other"}),
+        cases=third.cases,
+        results=third.results,
+        judgement=third.judgement,
+    )
+
+    assert _gate(tmp_path, regression=[first, second, other], has_full_set=False) == 1
+    assert "条件の違うもの" in capsys.readouterr().err
+
+
+def test_照合の結果を終了コードと表で返す(capsys: pytest.CaptureFixture[str]) -> None:
+    exit_code = main(["gate-check", "--base", HEAD, "--head", HEAD])
+
+    output = capsys.readouterr().out
+    assert exit_code == 0
+    assert "品質ゲート: 通す" in output
+    assert "答えを決めるコードも記録も変わっていない" in output
+
+
+def test_無いコミットを照合すると案内を出して終了コード1を返す(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["gate-check", "--base", "0" * 40, "--head", HEAD]) == 1
+    assert "git" in capsys.readouterr().err
+
+
+def _run_regression(
+    tmp_path: Path, cases_path: Path, settings: AgentSettings, **policy: object
+) -> int:
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    return main(
+        [
+            *("run", "--cases", str(cases_path), "--output-dir", str(tmp_path / "run")),
+            *("--regression", "--policy", str(policy_path)),
+        ],
+        settings=settings,
+        llm_provider=FakeLlmProvider(make_searching_model()),
+    )
+
+
+def test_退行ケースだけを測り_調整用全体のハッシュを残す(
+    tmp_path: Path, cases_path: Path, eval_settings: AgentSettings, sha256_of_cases: str
+) -> None:
+    exit_code = _run_regression(
+        tmp_path,
+        cases_path,
+        eval_settings,
+        cases_sha256=sha256_of_cases,
+        case_count=2,
+        regression_case_ids=["quantum"],
+    )
+
+    run = load_run(tmp_path / "run")
+    assert exit_code == 0
+    assert [case.id for case in run.cases] == ["quantum"]
+    assert run.manifest.cases_sha256 == sha256_of_cases
+
+
+@pytest.fixture
+def sha256_of_cases(cases_path: Path) -> str:
+    return hashlib.sha256(cases_path.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"cases_sha256": "other"}, "違う評価セット"),
+        ({"regression_case_ids": ["x"]}, "ありません: x"),
+    ],
+)
+def test_一覧と評価セットが合わなければ_測る前に止まる(
+    overrides: dict,
+    message: str,
+    tmp_path: Path,
+    cases_path: Path,
+    eval_settings: AgentSettings,
+    sha256_of_cases: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy = {
+        "cases_sha256": sha256_of_cases,
+        "case_count": 2,
+        "regression_case_ids": ["quantum"],
+    }
+
+    assert _run_regression(tmp_path, cases_path, eval_settings, **(policy | overrides)) == 1
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()

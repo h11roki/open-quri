@@ -1,12 +1,12 @@
 """品質ゲートの退行ケースの一覧と、緩みの検査。選ぶ条件は docs/adr/0007-quality-gate.md"""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Self
 
 from pydantic import Field, ValidationError, model_validator
 
-from evaluation.cases import FrozenModel
+from evaluation.cases import EvalCase, FrozenModel
 from evaluation.lines import LINE_GOALS
 from evaluation.metrics import Goal
 
@@ -29,6 +29,20 @@ class GatePolicy(FrozenModel):
         if len(self.regression_case_ids) > self.case_count:
             raise ValueError("退行ケースが、調整用の件数より多くあります")
         return self
+
+    def select_regression_cases(
+        self, cases: Sequence[EvalCase], *, cases_sha256: str
+    ) -> tuple[EvalCase, ...]:
+        """
+        Raises:
+            PolicyError: 一覧を決めたときと違う評価セット、または評価セットに無い退行ケースがある
+        """
+        missing = set(self.regression_case_ids) - {case.id for case in cases}
+        if missing:
+            raise PolicyError(f"退行ケースが評価セットにありません: {'、'.join(sorted(missing))}")
+        if cases_sha256 != self.cases_sha256:
+            raise PolicyError("退行ケースの一覧を決めたときと違う評価セットです")
+        return tuple(case for case in cases if case.id in self.regression_case_ids)
 
 
 def load_policy(path: Path) -> GatePolicy:
