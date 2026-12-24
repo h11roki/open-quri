@@ -106,6 +106,7 @@ async def test_索引にあっても検索で返っていない教材のIDは申
 
     exchange = await _ask(case, tmp_path, declared_ids=[target_id])
 
+    assert len(exchange.returned_ids) == 5
     assert target_id not in exchange.returned_ids
     assert [e for e in exchange.events if e.get("type") == "source-document"] == []
     assert exchange.events[-1] == {"type": "finish", "reason": "stop"}
