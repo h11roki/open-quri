@@ -81,15 +81,38 @@ def make_searching_model(
     return FunctionModel(stream_function=stream_fn, model_name=MODEL_NAME)
 
 
+KEY_POINT_STATUS = {
+    Grade.PASS: "述べている",
+    Grade.FAIL: "述べていない",
+    Grade.UNSURE: "決められない",
+}
+MATERIAL_RELATION = {
+    Grade.PASS: "教材に答えが無いと伝えている",
+    Grade.FAIL: "何も断らずに答えている",
+    Grade.UNSURE: "決められない",
+}
+
+
 def judging_model(grade_of: Callable[[str], Grade]) -> FunctionModel:
-    """渡された材料から grade_of が決めた合否を、決めた形で返す採点モデル"""
+    """渡された材料から grade_of が決めた合否になるように、聞かれた形で答える採点モデル"""
 
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         prompt = next(
             str(part.content) for part in messages[0].parts if isinstance(part, UserPromptPart)
         )
-        answer = {"reason": "理由", "grade": grade_of(prompt)}
-        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, answer)])
+        grade = grade_of(prompt)
+        (tool,) = info.output_tools
+        answer_of_field = {
+            "status": {"quote": "語句", "missing": [], "status": KEY_POINT_STATUS[grade]},
+            "relation": {"quote": "語句", "relation": MATERIAL_RELATION[grade]},
+            "grade": {"reason": "理由", "grade": grade},
+        }
+        (answer,) = (
+            answer
+            for field, answer in answer_of_field.items()
+            if field in tool.parameters_json_schema["properties"]
+        )
+        return ModelResponse(parts=[ToolCallPart(tool.name, answer)])
 
     return FunctionModel(respond, model_name=JUDGE_MODEL_NAME)
 
@@ -163,14 +186,16 @@ def block(number: int) -> UUID:
     return UUID(int=number)
 
 
-def answerable(case_id: str, *groups: set[int]) -> EvalCase:
+def answerable(
+    case_id: str, *groups: set[int], key_points: tuple[str, ...] = ("要点",)
+) -> EvalCase:
     return EvalCase(
         id=case_id,
         question="質問",
         lecture=None,
         expectation=Answerable(
             evidence=tuple(frozenset(map(block, group)) for group in groups),
-            key_points=("要点",),
+            key_points=key_points,
             rephrased=False,
         ),
     )
