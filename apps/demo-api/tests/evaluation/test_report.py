@@ -1,11 +1,18 @@
 """表の書式のテスト"""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from evaluation.comparison import compare_runs
 from evaluation.metrics import score_run
-from evaluation.report import format_comparison_table, format_run_table, percentile_95
-from evaluation.run_store import Failed, Grade
+from evaluation.report import (
+    format_breakdown_table,
+    format_comparison_table,
+    format_question_changes,
+    format_run_table,
+)
+from evaluation.run_store import Failed, Grade, Run
 from tests.evaluation.conftest import (
     answerable,
     answered,
@@ -14,11 +21,6 @@ from tests.evaluation.conftest import (
     run,
     unanswerable,
 )
-
-
-def test_95パーセンタイルは最近順位法で測った値のどれかを返す() -> None:
-    assert percentile_95([float(value) for value in range(20, 0, -1)]) == 19.0
-    assert percentile_95([4.0]) == 4.0
 
 
 def test_平均と中央値と95パーセンタイルを単位つきで並べる() -> None:
@@ -135,3 +137,134 @@ def test_採点した比較は品質を保ったかと採点の件数を出す()
     assert "agreement の基準に届いた採点器" in table
     assert "| 要確認の採点（不合格に数えた） | 0 件 | 1 件 |" in table
     assert "| 採点できなかった回答 | 0 件 | 1 件 |" in table
+
+
+FAILED = Failed(reason="", request_count=1, failed_search_count=0)
+
+
+def _graded_runs(first: int, *grades_by_run: tuple[Grade | Failed | None, ...]) -> list[Run]:
+    """答えがある質問 a、b と、答えが無い質問 c の、正答の採点を決めた実行。検索は根拠を返す"""
+    cases = [answerable("a", {1}), answerable("b", {1}, {2}), unanswerable("c")]
+    return [
+        run(
+            cases,
+            [
+                result(
+                    case.id,
+                    grade
+                    if isinstance(grade, Failed)
+                    else answered(searches=[[1]], cited=[1] if case.id == "c" else []),
+                )
+                for case, grade in zip(cases, grades, strict=True)
+            ],
+            judgement=judgement(
+                {
+                    case.id: (grade, Grade.PASS)
+                    for case, grade in zip(cases, grades, strict=True)
+                    if not isinstance(grade, Failed)
+                }
+            ),
+            started_at=datetime(2026, 12, 22, tzinfo=UTC) + timedelta(hours=first + position),
+        )
+        for position, grades in enumerate(grades_by_run)
+    ]
+
+
+def test_内訳の表は数え方と回答の数を添えて前後を並べる() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    comparison = compare_runs(
+        before=_graded_runs(0, (ok, ng, ng), (ok, ok, ng)),
+        after=_graded_runs(2, (ok, ng, ok), (FAILED, ng, ok)),
+    )
+
+    table = format_breakdown_table(comparison)
+
+    assert "正答率の行と同じ質問 3 件" in table
+    assert "回答の失敗は不合格に数える" in table
+    assert "| 全体 | 50.0%（3/6 回答） | 50.0%（3/6 回答） |" in table
+    assert "| 回ごとの標準偏差 | 23.6 ポイント | 23.6 ポイント |" in table
+    assert "| すべての回で合格した質問 | 1/3 問 | 1/3 問 |" in table
+    assert "| 答えがある質問 | 75.0%（3/4 回答） | 25.0%（1/4 回答） |" in table
+    assert "| 答えが無い質問 | 0.0%（0/2 回答） | 100.0%（2/2 回答） |" in table
+    assert "| 1 か所で答えられる | 100.0%（2/2 回答） | 50.0%（1/2 回答） |" in table
+    assert "| 根拠がそろった・合格 | 2 件 | 1 件 |" in table
+    assert "| 根拠が欠けた・不合格 | 1 件 | 2 件 |" in table
+    assert "| 回答の失敗 | 0 件 | 1 件 |" in table
+    assert "| 出典を付けた質問 | 1/1 問 | 1/1 問 |" in table
+    assert "| 出典を付けた回答 | 2/2 件 | 2/2 件 |" in table
+
+
+def test_悪化した質問に合格した回数と失敗した回数の変化を添える() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    comparison = compare_runs(
+        before=_graded_runs(0, (ok, ng, ok), (ok, ng, ok), (ok, ng, ok)),
+        after=_graded_runs(3, (ok, ok, ng), (FAILED, ok, ng), (ng, ok, ng)),
+    )
+
+    text = format_question_changes(comparison)
+
+    assert "| 悪化した質問 | 2 件 | a(3→1、失敗 0→1)、c(3→0) |" in text
+    assert "| 直った質問 | 1 件 | b(0→3) |" in text
+    assert "見分けられる差の下限" in text
+
+
+def test_採点できずに外した質問のIDを内訳に出す() -> None:
+    comparison = compare_runs(
+        before=_graded_runs(0, (Grade.PASS, None, Grade.PASS)),
+        after=_graded_runs(1, (Grade.PASS, Grade.PASS, Grade.PASS)),
+    )
+
+    table = format_breakdown_table(comparison)
+
+    assert "正答率の行と同じ質問 2 件" in table
+    assert "採点できなかった回があり外した質問: b" in table
+    assert "| 回ごとの標準偏差 | - | - |" in table
+
+
+def test_採点していない比較の内訳は出典の件数だけを出す() -> None:
+    before, after = (
+        run(
+            [unanswerable("c")],
+            [result("c", answered(cited=cited))],
+            started_at=datetime(2026, 12, 22, hour, tzinfo=UTC),
+        )
+        for hour, cited in ((9, []), (10, [1]))
+    )
+
+    comparison = compare_runs(before=[before], after=[after])
+
+    assert "全体" not in format_breakdown_table(comparison)
+    assert "| 出典を付けた質問 | 0/1 問 | 1/1 問 |" in format_breakdown_table(comparison)
+    assert format_question_changes(comparison) == ""
+
+
+@pytest.mark.parametrize(
+    ("temperature", "expected"),
+    [({}, "記録なし"), ({"temperature": 0.0}, "0"), ({"temperature": "指定なし"}, "指定なし")],
+)
+def test_内訳に前後の温度を出し記録が無い実行と区別する(
+    temperature: dict[str, object], expected: str
+) -> None:
+    before, after = (
+        run(
+            [unanswerable("c")],
+            [result("c", answered())],
+            started_at=datetime(2026, 12, 22, hour, tzinfo=UTC),
+            **conditions,
+        )
+        for hour, conditions in ((9, {}), (10, temperature))
+    )
+
+    table = format_breakdown_table(compare_runs(before=[before], after=[after]))
+
+    assert f"回答のモデルの温度: 前 記録なし、後 {expected}" in table
+
+
+def test_前後で回の数が違うときは合格した回数に回の数を添える() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    comparison = compare_runs(
+        before=_graded_runs(0, (ok, ok, ok)),
+        after=_graded_runs(1, (ok, ok, ok), (ng, ok, ok), (FAILED, ok, ok)),
+    )
+
+    assert "| a(1/1→1/3、失敗 0/1→1/3) |" in format_question_changes(comparison)

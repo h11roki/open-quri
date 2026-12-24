@@ -1,5 +1,6 @@
 """実行の保存と読み込みのテスト"""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,13 @@ def test_文字コードの違う結果を断る(tmp_path: Path) -> None:
 
     with pytest.raises(RunStoreError, match="読めません"):
         load_run(run_dir)
+
+
+def test_温度の欄が無い前の実行も記録なしとして読める(tmp_path: Path) -> None:
+    run_dir = _save_run(tmp_path)
+    manifest_file = run_dir / "manifest.json"
+    fields = json.loads(manifest_file.read_text(encoding="utf-8"))
+    del fields["temperature"]
+    manifest_file.write_text(json.dumps(fields), encoding="utf-8")
+
+    assert load_run(run_dir).manifest.temperature is None

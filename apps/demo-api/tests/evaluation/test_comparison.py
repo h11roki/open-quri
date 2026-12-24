@@ -6,15 +6,14 @@ import pytest
 
 from evaluation.comparison import (
     ComparisonError,
-    Interval,
     MetricComparison,
     Quality,
     QualityVerdict,
     RunsComparison,
     Verdict,
     compare_runs,
-    paired_bootstrap,
 )
+from evaluation.estimates import Interval
 from evaluation.run_store import Failed, Grade, Judge, Run
 from tests.evaluation.conftest import (
     JUDGE,
@@ -48,16 +47,6 @@ def _timed_run(position: int, times: dict[str, float | None], **overrides: objec
 
 def _metric(comparison: RunsComparison, label: str = FIRST_ANSWER_TEXT) -> MetricComparison:
     return next(metric for metric in comparison.metrics if metric.label == label)
-
-
-def test_ブートストラップの区間は差の平均を挟み同じ入力なら同じになる() -> None:
-    differences = [float(value) for value in range(-10, 31)]
-
-    interval = paired_bootstrap(differences)
-
-    assert interval.lower == pytest.approx(10 - 1.96 * 11.83 / 41**0.5, abs=0.4)
-    assert interval.upper == pytest.approx(10 + 1.96 * 11.83 / 41**0.5, abs=0.4)
-    assert paired_bootstrap(differences) == interval
 
 
 def test_質問ごとに実行の平均を取ってから同じ質問どうしの差を取る() -> None:
@@ -338,27 +327,21 @@ def test_正答率は大きいほど良いとして判定し品質を保った�
 
     assert _metric(comparison, "正答率").verdict is verdict
     assert _metric(comparison, "根拠への忠実さ").verdict is Verdict.NOT_PRIMARY
-    assert comparison.quality == Quality(JUDGE, quality)
+    assert comparison.correctness.quality == Quality(JUDGE, quality)
 
 
 def test_確かな悪化でも下限が10ポイント以内なら品質を保ったと出す() -> None:
     comparison = _compare_wrong_counts(10, 22, question_count=400)
 
     assert _metric(comparison, "正答率").verdict is Verdict.WORSENED
-    assert comparison.quality == Quality(JUDGE, QualityVerdict.KEPT)
+    assert comparison.correctness.quality == Quality(JUDGE, QualityVerdict.KEPT)
 
 
 def test_質問が足りなければ品質を保ったかも判定しない() -> None:
     comparison = _compare_wrong_counts(1, 1, question_count=29)
 
     assert _metric(comparison, "正答率").verdict is Verdict.UNDECIDABLE
-    assert comparison.quality == Quality(JUDGE, QualityVerdict.UNDECIDABLE)
-
-
-def test_採点していない実行どうしの比較には品質の判定が無い() -> None:
-    comparison = compare_runs(before=_before({"a": 1.0}), after=_after({"a": 1.0}))
-
-    assert comparison.quality is None
+    assert comparison.correctness.quality == Quality(JUDGE, QualityVerdict.UNDECIDABLE)
 
 
 @pytest.mark.parametrize(
@@ -379,3 +362,104 @@ def test_採点していない実行どうしの比較には品質の判定が�
 def test_採点器がそろわない実行を断る(after: Run) -> None:
     with pytest.raises(ComparisonError, match="採点"):
         compare_runs(before=[_judged_run(0, wrong_count=0, question_count=1)], after=[after])
+
+
+def _graded_run(position: int, grades: dict[str, Grade | Failed | None]) -> Run:
+    """質問ごとに正答の採点を決めた実行。Failed は回答の失敗、None は採点の失敗"""
+    return run(
+        [unanswerable(case_id) for case_id in grades],
+        [
+            result(case_id, grade if isinstance(grade, Failed) else answered())
+            for case_id, grade in grades.items()
+        ],
+        judgement=judgement(
+            {
+                case_id: (grade, Grade.PASS)
+                for case_id, grade in grades.items()
+                if not isinstance(grade, Failed)
+            }
+        ),
+        started_at=datetime(2026, 12, 22, tzinfo=UTC) + timedelta(hours=position),
+    )
+
+
+def _compare_grades(
+    before: dict[str, list[Grade | Failed | None]], after: dict[str, list[Grade | Failed | None]]
+) -> RunsComparison:
+    def runs(first: int, grades: dict[str, list[Grade | Failed | None]]) -> list[Run]:
+        return [
+            _graded_run(
+                first + position, {case_id: one[position] for case_id, one in grades.items()}
+            )
+            for position in range(3)
+        ]
+
+    return compare_runs(before=runs(0, before), after=runs(3, after))
+
+
+def test_半分を超える回で合格していた質問がそうでなくなれば悪化とし逆を直ったとする() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    correctness = _compare_grades(
+        {"悪化": [ok, ok, ng], "直った": [ng, ng, ok], "欠けた": [ok, ok, ok], "同じ": [ng] * 3},
+        {
+            "悪化": [ok, FAILED, ng],
+            "直った": [ok, ok, ng],
+            "欠けた": [ok, ng, ok],
+            "同じ": [ng] * 3,
+        },
+    ).correctness
+
+    assert correctness is not None
+    (worsened,) = correctness.worsened
+    assert worsened.case_id == "悪化"
+    assert (worsened.before.passed_count, worsened.after.passed_count) == (2, 1)
+    assert (worsened.before.unanswered_count, worsened.after.unanswered_count) == (0, 1)
+    assert [change.case_id for change in correctness.improved] == ["直った"]
+
+
+def test_内訳は正答率の行と同じ質問だけで数え外した質問のIDを残す() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    comparison = _compare_grades(
+        {"a": [ok, ng, ng], "前で採点失敗": [ok, ok, None], "後で採点失敗": [ok, ok, ok]},
+        {"a": [ok, ok, FAILED], "前で採点失敗": [ng, ng, ng], "後で採点失敗": [None, ng, ng]},
+    )
+
+    correctness = comparison.correctness
+    paired = _metric(comparison, "正答率").paired
+    assert correctness is not None
+    assert paired is not None
+    assert correctness.ungraded_case_ids == ("前で採点失敗", "後で採点失敗")
+    assert correctness.before.run_rates == paired.before_run_means
+    assert correctness.after.run_rates == paired.after_run_means
+    assert correctness.worsened == ()
+
+
+def test_見分けられる差の下限は正答率の差の区間の半分の幅とする() -> None:
+    comparison = _compare_wrong_counts(30, 10)
+
+    paired = _metric(comparison, "正答率").paired
+    assert paired is not None
+    assert paired.interval is not None
+    assert comparison.correctness is not None
+    assert comparison.correctness.smallest_visible_difference == pytest.approx(
+        (paired.interval.upper - paired.interval.lower) / 2
+    )
+
+
+def test_採点していない比較には品質の判定も正答率の内訳も無い() -> None:
+    assert compare_runs(before=_before({"a": 1.0}), after=_after({"a": 1.0})).correctness is None
+
+
+@pytest.mark.parametrize(
+    ("after_wrong_count", "question_count"),
+    [
+        pytest.param(10, 60, id="どの質問も変わらず区間の幅が0"),
+        pytest.param(5, 29, id="質問が足りず差を判定できない"),
+    ],
+)
+def test_差を判定できないか幅が0なら見分けられる差の下限を出さない(
+    after_wrong_count: int, question_count: int
+) -> None:
+    comparison = _compare_wrong_counts(10, after_wrong_count, question_count=question_count)
+
+    assert comparison.correctness.smallest_visible_difference is None

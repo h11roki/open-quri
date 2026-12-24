@@ -1,13 +1,21 @@
 """前と後の実行を、同じ質問どうしの差で比べる。基準は docs/adr/0002-rag-evaluation.md"""
 
 import math
-import random
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from uuid import UUID
 
+from evaluation.breakdown import (
+    CitedWithoutAnswer,
+    CorrectnessBreakdown,
+    QuestionOutcome,
+    break_down,
+    count_cited_without_answer,
+    question_outcomes,
+)
+from evaluation.estimates import Interval, bootstrap_mean
 from evaluation.metrics import CORRECTNESS_LABEL, Goal, Metric, RunScore, Unit, score_run
 from evaluation.run_store import Answered, Judge, Run, RunManifest
 
@@ -15,8 +23,6 @@ _REQUIRED_RUN_COUNT = 3
 _MINIMUM_QUESTION_COUNT = 30
 _REQUIRED_QUESTION_PERCENT = 90
 ACCEPTED_CORRECTNESS_DROP = 0.10
-_RESAMPLE_COUNT = 10_000
-_RANDOM_SEED = 0
 
 
 class ComparisonError(Exception):
@@ -43,12 +49,6 @@ class Quality:
 
     judge: Judge
     verdict: QualityVerdict
-
-
-@dataclass(frozen=True)
-class Interval:
-    lower: float
-    upper: float
 
 
 @dataclass(frozen=True)
@@ -93,11 +93,39 @@ class SideSummary:
     no_text_after_last_search_count: int
     unsure_judgement_count: int
     failed_judgement_count: int
+    cited_without_answer: CitedWithoutAnswer
+
+
+@dataclass(frozen=True)
+class QuestionChange:
+    before: QuestionOutcome
+    after: QuestionOutcome
+
+    @property
+    def case_id(self) -> str:
+        return self.after.case_id
+
+
+@dataclass(frozen=True)
+class CorrectnessComparison:
+    """前後のすべての回で合否が決まった質問だけの、正答率の内訳と、合否が変わった質問
+
+    ungraded_case_ids は、採点できなかった回があって外した質問。
+    smallest_visible_difference は、差を判定できないか、区間の幅が 0 で見積もれなければ None。
+    """
+
+    quality: Quality
+    before: CorrectnessBreakdown
+    after: CorrectnessBreakdown
+    worsened: tuple[QuestionChange, ...]
+    improved: tuple[QuestionChange, ...]
+    ungraded_case_ids: tuple[str, ...]
+    smallest_visible_difference: float | None
 
 
 @dataclass(frozen=True)
 class RunsComparison:
-    """quality は、採点していない実行どうしの比較では None"""
+    """correctness は、採点していない実行どうしの比較では None"""
 
     question_count: int
     always_answered_question_count: int
@@ -105,7 +133,7 @@ class RunsComparison:
     before: SideSummary
     after: SideSummary
     metrics: tuple[MetricComparison, ...]
-    quality: Quality | None
+    correctness: CorrectnessComparison | None
 
 
 def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparison:
@@ -141,21 +169,16 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         before=_summarize(before, before_scores),
         after=_summarize(after, after_scores),
         metrics=metrics,
-        quality=_decide_quality(judgement.judge, metrics, required_question_count)
+        correctness=_compare_correctness(
+            before,
+            after,
+            judge=judgement.judge,
+            paired=next(one.paired for one in metrics if one.label == CORRECTNESS_LABEL),
+            required_question_count=required_question_count,
+        )
         if (judgement := before[0].judgement)
         else None,
     )
-
-
-def paired_bootstrap(differences: Sequence[float]) -> Interval:
-    """質問を選び直して、差の平均の 95% 区間を出す。同じ入力には同じ区間を返す"""
-    generator = random.Random(_RANDOM_SEED)
-    means = sorted(
-        statistics.fmean(generator.choices(differences, k=len(differences)))
-        for _ in range(_RESAMPLE_COUNT)
-    )
-    tail = round(_RESAMPLE_COUNT * 0.025)
-    return Interval(lower=means[tail], upper=means[-tail - 1])
 
 
 def _ensure_comparable(before: Sequence[Run], after: Sequence[Run]) -> None:
@@ -196,6 +219,39 @@ def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
         ),
         unsure_judgement_count=sum(score.unsure_judgement_count for score in scores),
         failed_judgement_count=sum(score.failed_judgement_count for score in scores),
+        cited_without_answer=count_cited_without_answer(runs),
+    )
+
+
+def _compare_correctness(
+    before: Sequence[Run],
+    after: Sequence[Run],
+    *,
+    judge: Judge,
+    paired: PairedMeans | None,
+    required_question_count: int,
+) -> CorrectnessComparison:
+    ungraded = frozenset(
+        outcome.case_id
+        for outcome in (*question_outcomes(before), *question_outcomes(after))
+        if outcome.ungraded_count
+    )
+    before_breakdown = break_down(before, exclude=ungraded)
+    after_breakdown = break_down(after, exclude=ungraded)
+    changes = [
+        QuestionChange(before=one, after=other)
+        for one, other in zip(before_breakdown.outcomes, after_breakdown.outcomes, strict=True)
+        if one.is_mostly_passed is not other.is_mostly_passed
+    ]
+    interval = _decidable_interval(paired, required_question_count)
+    return CorrectnessComparison(
+        quality=Quality(judge=judge, verdict=_decide_quality(interval)),
+        before=before_breakdown,
+        after=after_breakdown,
+        worsened=tuple(change for change in changes if change.before.is_mostly_passed),
+        improved=tuple(change for change in changes if change.after.is_mostly_passed),
+        ungraded_case_ids=tuple(case.id for case in before[0].cases if case.id in ungraded),
+        smallest_visible_difference=(interval.half_width or None) if interval else None,
     )
 
 
@@ -233,7 +289,7 @@ def _pair(before: Sequence[Metric], after: Sequence[Metric]) -> PairedMeans | No
         question_count=len(case_ids),
         before_run_means=_run_means(before, case_ids),
         after_run_means=_run_means(after, case_ids),
-        interval=paired_bootstrap(differences) if len(differences) > 1 else None,
+        interval=bootstrap_mean(differences) if len(differences) > 1 else None,
     )
 
 
@@ -271,15 +327,9 @@ def _decide(
     return Verdict.IMPROVED if increased is (goal is Goal.INCREASE) else Verdict.WORSENED
 
 
-def _decide_quality(
-    judge: Judge, metrics: Sequence[MetricComparison], required_question_count: int
-) -> Quality:
-    correctness = next(metric for metric in metrics if metric.label == CORRECTNESS_LABEL)
-    interval = _decidable_interval(correctness.paired, required_question_count)
+def _decide_quality(interval: Interval | None) -> QualityVerdict:
     if interval is None:
-        verdict = QualityVerdict.UNDECIDABLE
-    elif interval.lower > -ACCEPTED_CORRECTNESS_DROP:
-        verdict = QualityVerdict.KEPT
-    else:
-        verdict = QualityVerdict.NOT_SHOWN
-    return Quality(judge=judge, verdict=verdict)
+        return QualityVerdict.UNDECIDABLE
+    if interval.lower > -ACCEPTED_CORRECTNESS_DROP:
+        return QualityVerdict.KEPT
+    return QualityVerdict.NOT_SHOWN

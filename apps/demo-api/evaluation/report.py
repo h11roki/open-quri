@@ -1,27 +1,25 @@
 """指標と比較を Markdown の表にする"""
 
-import math
 import statistics
 from collections import Counter
 
 from evaluation.agreement import Agreement, AgreementReport
+from evaluation.breakdown import PassRate
 from evaluation.cases import CaseKind
 from evaluation.comparison import (
     ACCEPTED_CORRECTNESS_DROP,
+    CorrectnessComparison,
     MetricComparison,
+    QuestionChange,
     RunsComparison,
 )
+from evaluation.estimates import Interval, percentile_95
 from evaluation.metrics import Metric, RunScore, Unit
 from evaluation.prices import MODEL_PRICES
 from evaluation.run_store import Judge, Run, RunJudgement, RunManifest
 
 _NOT_AVAILABLE = "-"
 _VERSION_LENGTH = 12
-
-
-def percentile_95(values: list[float]) -> float:
-    """95 パーセンタイル（最近順位法。実際に測った値のどれかになる）"""
-    return sorted(values)[math.ceil(len(values) * 0.95) - 1]
 
 
 def format_run_table(run: Run, score: RunScore) -> str:
@@ -85,6 +83,64 @@ def format_comparison_table(comparison: RunsComparison) -> str:
     return "\n".join(lines)
 
 
+def format_breakdown_table(comparison: RunsComparison) -> str:
+    before, after = comparison.before, comparison.after
+    lines = [
+        f"回答のモデルの温度: 前 {_format_temperature(before.manifest)}、"
+        f"後 {_format_temperature(after.manifest)}",
+        "",
+        *(_correctness_lines(comparison.correctness) if comparison.correctness else ()),
+        "数え方: 答えが無い質問の全部。採点に頼らず、半分を超える回で出典を付けた質問を 1 問と数える",
+        "",
+        "| 出典を付けて答えた数（答えが無い質問） | 前 | 後 |",
+        "|---|---|---|",
+        _sides_row(
+            "出典を付けた質問",
+            *(
+                f"{len(side.cited_without_answer.case_ids)}/"
+                f"{side.cited_without_answer.question_count} 問"
+                for side in (before, after)
+            ),
+        ),
+        _sides_row(
+            "出典を付けた回答",
+            *(
+                f"{side.cited_without_answer.cited_answer_count}/"
+                f"{side.cited_without_answer.answer_count} 件"
+                for side in (before, after)
+            ),
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def format_question_changes(comparison: RunsComparison) -> str:
+    """採点していない比較では空文字を返す"""
+    correctness = comparison.correctness
+    if correctness is None:
+        return ""
+    difference = correctness.smallest_visible_difference
+    visible = _NOT_AVAILABLE if difference is None else _format_points(difference)
+    lines = [
+        "数え方: 半分を超える回で合格していた質問が、半分以下になれば悪化、逆なら直った。"
+        "かっこの中は合格した回数と、回答に失敗した回数の変化",
+        "",
+        "| 合否が変わった質問 | 件数 | 質問 |",
+        "|---|---|---|",
+        *(
+            f"| {label} | {len(changes)} 件 "
+            f"| {'、'.join(map(_format_change, changes)) or _NOT_AVAILABLE} |"
+            for label, changes in (
+                ("悪化した質問", correctness.worsened),
+                ("直った質問", correctness.improved),
+            )
+        ),
+        "",
+        f"見分けられる差の下限（正答率の差の 95% 区間の半分の幅。目安で、判定は上の表が優先）: {visible}",
+    ]
+    return "\n".join(lines)
+
+
 def format_agreement_table(report: AgreementReport) -> str:
     lines = [
         _format_judge(report.judge),
@@ -115,13 +171,130 @@ def _agreement_row(criterion: str, model_name: str, agreement: Agreement, usable
     )
 
 
+def _correctness_lines(correctness: CorrectnessComparison) -> list[str]:
+    before, after = correctness.before, correctness.after
+    excluded = (
+        [f"採点できなかった回があり外した質問: {'、'.join(correctness.ungraded_case_ids)}"]
+        if correctness.ungraded_case_ids
+        else []
+    )
+    of_before, of_after = before.evidence, after.evidence
+    evidence_rows = (
+        ("根拠がそろった・合格", of_before.found_and_passed, of_after.found_and_passed),
+        ("根拠がそろった・不合格", of_before.found_but_rejected, of_after.found_but_rejected),
+        ("根拠が欠けた・合格", of_before.missed_but_passed, of_after.missed_but_passed),
+        ("根拠が欠けた・不合格", of_before.missed_and_rejected, of_after.missed_and_rejected),
+        ("回答の失敗", of_before.unanswered, of_after.unanswered),
+    )
+    return [
+        f"数え方: 正答率の行と同じ質問 {before.overall.question_count} 件。"
+        "回答の失敗は不合格に数える",
+        *excluded,
+        "",
+        "| 正答率の内訳 | 前 | 後 |",
+        "|---|---|---|",
+        _sides_row("全体", _format_pass_rate(before.overall), _format_pass_rate(after.overall)),
+        _sides_row("95% 区間", _format_interval(before.interval), _format_interval(after.interval)),
+        _sides_row(
+            "回ごとの標準偏差",
+            *(
+                _NOT_AVAILABLE
+                if side.run_rate_stdev is None
+                else _format_points(side.run_rate_stdev)
+                for side in (before, after)
+            ),
+        ),
+        _sides_row(
+            "すべての回で合格した質問",
+            *(
+                f"{side.overall.always_passed_question_count}/{side.overall.question_count} 問"
+                for side in (before, after)
+            ),
+        ),
+        _sides_row(
+            "答えがある質問",
+            _format_pass_rate(before.answerable),
+            _format_pass_rate(after.answerable),
+        ),
+        _sides_row(
+            "答えが無い質問",
+            _format_pass_rate(before.unanswerable),
+            _format_pass_rate(after.unanswerable),
+        ),
+        *(
+            _sides_row(kind, _format_pass_rate(rate), _format_pass_rate(after.by_kind[kind]))
+            for kind, rate in before.by_kind.items()
+        ),
+        "",
+        "数え方: 上と同じ質問のうち、答えがある質問の回答。正解の根拠の組が全部、"
+        "検索に出たものを「根拠がそろった」とする",
+        "",
+        "| 検索と正誤 | 前 | 後 |",
+        "|---|---|---|",
+        *(
+            _sides_row(label, f"{before_count} 件", f"{after_count} 件")
+            for label, before_count, after_count in evidence_rows
+        ),
+        "",
+    ]
+
+
+def _sides_row(label: str, before: str, after: str) -> str:
+    return f"| {label} | {before} | {after} |"
+
+
+def _format_pass_rate(rate: PassRate) -> str:
+    if rate.rate is None:
+        return _NOT_AVAILABLE
+    return (
+        f"{_format_value(rate.rate, Unit.RATIO)}"
+        f"（{rate.passed_answer_count}/{rate.answer_count} 回答）"
+    )
+
+
+def _format_interval(interval: Interval | None) -> str:
+    if interval is None:
+        return _NOT_AVAILABLE
+    return f"{_format_value(interval.lower, Unit.RATIO)} 〜 {_format_value(interval.upper, Unit.RATIO)}"
+
+
+def _format_points(ratio: float) -> str:
+    return f"{ratio * 100:.1f} ポイント"
+
+
+def _format_change(change: QuestionChange) -> str:
+    before, after = change.before, change.after
+
+    def transition(before_count: int, after_count: int) -> str:
+        if before.run_count == after.run_count:
+            return f"{before_count}→{after_count}"
+        return f"{before_count}/{before.run_count}→{after_count}/{after.run_count}"
+
+    unanswered = (
+        f"、失敗 {transition(before.unanswered_count, after.unanswered_count)}"
+        if before.unanswered_count or after.unanswered_count
+        else ""
+    )
+    return f"{change.case_id}({transition(before.passed_count, after.passed_count)}{unanswered})"
+
+
+def _format_temperature(manifest: RunManifest) -> str:
+    match manifest.temperature:
+        case None:
+            return "記録なし"
+        case float(value):
+            return f"{value:g}"
+        case unspecified:
+            return unspecified
+
+
 def _quality_lines(comparison: RunsComparison) -> list[str]:
-    if comparison.quality is None:
+    if comparison.correctness is None:
         return ["採点: なし"]
     return [
-        _format_judge(comparison.quality.judge),
+        _format_judge(comparison.correctness.quality.judge),
         f"品質（正答率の差の 95% 区間の下限が "
-        f"-{ACCEPTED_CORRECTNESS_DROP * 100:.0f} ポイントより上か）: {comparison.quality.verdict.value}",
+        f"-{ACCEPTED_CORRECTNESS_DROP * 100:.0f} ポイントより上か）: {comparison.correctness.quality.verdict.value}",
         "正答率と品質の判定は、agreement の基準に届いた採点器のときだけ根拠に使う",
     ]
 

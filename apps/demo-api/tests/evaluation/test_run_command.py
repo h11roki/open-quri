@@ -3,6 +3,8 @@
 from pathlib import Path
 
 import pytest
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.settings import ModelSettings
 
 from evaluation.__main__ import main
 from evaluation.run_store import load_run
@@ -125,3 +127,28 @@ def test_未コミットの変更があれば測る前に知らせる(
     warning, first_progress = capsys.readouterr().err.split("\n")[:2]
     assert "未コミットの変更" in warning
     assert first_progress.startswith("1/2")
+
+
+@pytest.mark.parametrize(
+    ("model_settings", "expected"), [(ModelSettings(temperature=0), 0.0), (None, "指定なし")]
+)
+def test_回答のモデルに渡す温度を実行の条件に残す(
+    model_settings: ModelSettings | None,
+    expected: float | str,
+    cases_path: Path,
+    eval_settings: AgentSettings,
+    tmp_path: Path,
+) -> None:
+    model = FunctionModel(
+        stream_function=make_searching_model().stream_function,
+        model_name=eval_settings.answer_agent_model_name,
+        settings=model_settings,
+    )
+
+    main(
+        ["run", "--cases", str(cases_path), "--output-dir", str(tmp_path / "run")],
+        settings=eval_settings,
+        llm_provider=FakeLlmProvider(model),
+    )
+
+    assert load_run(tmp_path / "run").manifest.temperature == expected

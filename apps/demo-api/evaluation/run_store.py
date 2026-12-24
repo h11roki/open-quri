@@ -17,6 +17,7 @@ from pydantic import Field, ValidationError
 from evaluation.cases import EvalCase, FrozenModel, load_cases
 
 RetrieverName = Literal["keyword", "vector"]
+ProviderDefault = Literal["指定なし"]
 
 _MANIFEST_FILE = "manifest.json"
 _CASES_FILE = "cases.jsonl"
@@ -29,7 +30,10 @@ class RunStoreError(Exception):
 
 
 class RunManifest(FrozenModel):
-    """何を、どの条件で測ったか"""
+    """何を、どの条件で測ったか
+
+    temperature は回答のモデルに渡した値。None は、この欄ができる前の実行で、記録が無い。
+    """
 
     started_at: datetime
     git_commit: str
@@ -40,6 +44,7 @@ class RunManifest(FrozenModel):
     index_sha256: str
     cases_sha256: str
     citable_evidence: frozenset[UUID]
+    temperature: float | ProviderDefault | None = None
 
 
 class ChatSearch(FrozenModel):
