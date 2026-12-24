@@ -70,17 +70,21 @@ async def test_検索と出典と要求の回数とトークンを記録する(
     index_conn: sqlite3.Connection,
     tmp_path: Path,
 ) -> None:
-    returned = await SqliteVectorRetriever(index_conn, FakeEmbedder()).search(SEARCH_QUERY)
+    case = unanswerable("a")
+    retriever = SqliteVectorRetriever(index_conn, FakeEmbedder())
+    returned = [await retriever.search(query) for query in (case.question, SEARCH_QUERY)]
 
-    measured = await _measure(make_searching_model(), eval_settings, index_conn, tmp_path)
+    measured = await _measure(make_searching_model(), eval_settings, index_conn, tmp_path, case)
 
     assert isinstance(measured, Answered)
     assert measured.answer == "回答です。"
     assert measured.request_count == 3
-    assert [search.tool_name for search in measured.searches] == ["vector_search"]
-    assert measured.searches[0].block_ids == tuple(found.block_id for found in returned)
+    assert [search.tool_name for search in measured.searches] == ["vector_search"] * 2
+    assert [search.block_ids for search in measured.searches] == [
+        tuple(found.block_id for found in blocks) for blocks in returned
+    ]
     assert measured.basis == DeclaredBasis(
-        rejected_id_count=0, cited_block_ids=(returned[0].block_id,)
+        rejected_id_count=0, cited_block_ids=(returned[1][0].block_id,)
     )
     assert measured.input_tokens > 0
     assert measured.output_tokens > 0
@@ -109,7 +113,10 @@ def _make_model_silent_after_searches(*texts_with_search: str) -> FunctionModel:
     async def stream_fn(
         messages: list[ModelMessage], _info: AgentInfo
     ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
-        position = sum(isinstance(message, ModelResponse) for message in messages)
+        app_search_count = 1
+        position = (
+            sum(isinstance(message, ModelResponse) for message in messages) - app_search_count
+        )
         if position >= len(texts_with_search):
             yield "\n"
             return
@@ -138,7 +145,7 @@ async def test_最後の検索のあとに本文が無ければ直前に出た�
     assert isinstance(measured, Answered)
     assert measured.answer.strip() == "教材を調べます。回答です。"
     assert not measured.text_after_last_search
-    assert len(measured.searches) == 2
+    assert len(measured.searches) == 3
     assert measured.first_answer_text_s - measured.first_text_s >= _PAUSE_IN_TEXT_S
     assert measured.completed_s - measured.first_answer_text_s >= _PAUSE_IN_TEXT_S
 
@@ -172,10 +179,11 @@ async def test_失敗した検索と0件の検索を区別する(
     async def stream_fn(
         messages: list[ModelMessage], _info: AgentInfo
     ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
-        if any(isinstance(message, ModelResponse) for message in messages):
-            yield "回答です。"
-        else:
+        searched_by_app_only = sum(isinstance(message, ModelResponse) for message in messages) == 1
+        if searched_by_app_only:
             yield {0: DeltaToolCall(name=tool_name, json_args=json_args, tool_call_id="call_0")}
+        else:
+            yield "回答です。"
 
     measured = await _measure(
         FunctionModel(stream_function=stream_fn, model_name=MODEL_NAME),
@@ -185,7 +193,7 @@ async def test_失敗した検索と0件の検索を区別する(
     )
 
     assert isinstance(measured, Answered)
-    assert measured.searches[0].block_ids == ()
+    assert measured.searches[1].block_ids == ()
     assert measured.failed_search_count == failed_search_count
 
 
@@ -244,7 +252,7 @@ async def test_講義を絞った質問はチャットでも検索だけでも�
 
     assert isinstance(measured, Answered)
     prob_only = {UUID(block_ids["prob.txt"])}
-    assert set(measured.searches[0].block_ids) == prob_only
+    assert [set(search.block_ids) for search in measured.searches] == [prob_only, prob_only]
     assert isinstance(direct, CompletedDirectSearch)
     assert set(direct.block_ids) == prob_only
 

@@ -130,16 +130,6 @@ class TestGeminiChat:
         api = FakeGeminiApi(
             [
                 _stream(
-                    _model_turn(
-                        {
-                            "functionCall": {
-                                "name": "vector_search",
-                                "args": {"query": "パーセプトロン"},
-                            }
-                        }
-                    )
-                ),
-                _stream(
                     _model_turn({"text": "パーセプトロンは最も単純なニューラルネットワークです。"})
                 ),
             ]
@@ -154,12 +144,12 @@ class TestGeminiChat:
         assert events[-1] == {"type": "finish", "reason": "stop"}
         # 質問は検索クエリ用として Gemini で埋め込まれる
         assert [(r["content"]["parts"][0]["text"], r["taskType"]) for r in api.embed_requests] == [
-            ("パーセプトロン", "RETRIEVAL_QUERY")
+            ("パーセプトロンとは？", "RETRIEVAL_QUERY")
         ]
-        # 検索で見つかった教材の本文が、2 回目の生成のときに Gemini へ渡る
+        # 検索で見つかった教材の本文が、1 回目の生成のときに Gemini へ渡る
         function_responses = [
             part["functionResponse"]
-            for content in api.generate_requests[1]["contents"]
+            for content in api.generate_requests[0]["contents"]
             for part in content["parts"]
             if "functionResponse" in part
         ]
@@ -201,16 +191,6 @@ class TestGeminiChat:
     ) -> None:
         api = FakeGeminiApi(
             [
-                _stream(
-                    _model_turn(
-                        {
-                            "functionCall": {
-                                "name": "vector_search",
-                                "args": {"query": "パーセプトロン"},
-                            }
-                        }
-                    )
-                ),
                 _stream(_model_turn({"text": "教材を検索できませんでした。"})),
             ],
             embed_rate_limited=True,
@@ -220,5 +200,5 @@ class TestGeminiChat:
 
         assert events[-1] == {"type": "finish", "reason": "stop"}
         assert "（教材検索でエラーが発生しました）" in json.dumps(
-            api.generate_requests[1]["contents"], ensure_ascii=False
+            api.generate_requests[0]["contents"], ensure_ascii=False
         )

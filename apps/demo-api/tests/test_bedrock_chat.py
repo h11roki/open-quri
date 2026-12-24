@@ -22,7 +22,7 @@ from tests.conftest import FakeEmbedder, parse_sse_events
 from tests.fake_bedrock_api import FakeBedrockApi, model_turn
 
 _ANSWER = "パーセプトロンは最も単純なニューラルネットワークです。"
-_SEARCH = ("vector_search", {"query": "パーセプトロン"})
+_QUESTION = "パーセプトロンとは？"
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ async def _post_chat(
         response = await c.post(
             "/v1/chat",
             json={
-                "message": "パーセプトロンとは？",
+                "message": _QUESTION,
                 "request_token": "550e8400-e29b-41d4-a716-446655440000",
             },
         )
@@ -70,8 +70,14 @@ class TestBedrockChat:
         basis = ("record_answer_basis", {"answer_type": "grounded", "used_block_ids": [block_id]})
         api = FakeBedrockApi(
             [
-                model_turn("<thinking", ">検索する</thinking>\n", tool=_SEARCH),
-                model_turn(_ANSWER[:10], _ANSWER[10:], "<thinking>申告する</thinking>", tool=basis),
+                model_turn(
+                    "<thinking",
+                    ">検索の結果を読む</thinking>\n",
+                    _ANSWER[:10],
+                    _ANSWER[10:],
+                    "<thinking>申告する</thinking>",
+                    tool=basis,
+                ),
             ]
         )
 
@@ -80,17 +86,17 @@ class TestBedrockChat:
         deltas = [e["delta"] for e in events if e.get("type") == "text-delta"]
         assert "".join(deltas) == _ANSWER
         assert len(deltas) == 2
-        assert len(api.converse_requests) == 2
+        assert len(api.converse_requests) == 1
         assert [e["title"] for e in events if e.get("type") == "source-document"] == [
             "NN 講義ノート"
         ]
         assert events[-1] == {"type": "finish", "reason": "stop"}
         record = json.loads((tmp_path / "traces.jsonl").read_text(encoding="utf-8"))
         assert record["answer"] == _ANSWER
-        assert [body["inputText"] for _, body in api.embed_requests] == ["パーセプトロン"]
+        assert [body["inputText"] for _, body in api.embed_requests] == [_QUESTION]
         assert {r["inferenceConfig"]["temperature"] for r in api.converse_requests} == {0}
         assert "パーセプトロンは最も単純なニューラルネットワークである" in json.dumps(
-            api.converse_requests[1]["messages"], ensure_ascii=False
+            api.converse_requests[0]["messages"], ensure_ascii=False
         )
 
     async def test_モデルを使う権限がなければ応答を生成できなかったエラーになる(
@@ -119,7 +125,7 @@ class TestBedrockChat:
         self, bedrock_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         api = FakeBedrockApi(
-            [model_turn(tool=_SEARCH), model_turn("教材を検索できませんでした。")],
+            [model_turn("教材を検索できませんでした。")],
             denied_paths=("invoke",),
         )
 
@@ -127,5 +133,5 @@ class TestBedrockChat:
 
         assert events[-1] == {"type": "finish", "reason": "stop"}
         assert "（教材検索でエラーが発生しました）" in json.dumps(
-            api.converse_requests[1]["messages"], ensure_ascii=False
+            api.converse_requests[0]["messages"], ensure_ascii=False
         )
