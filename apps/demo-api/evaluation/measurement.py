@@ -43,7 +43,11 @@ from src.infrastructure.llm_provider import LlmProvider
 
 _EVALUATION_USER = UserId(value="evaluation")
 _SEARCH_TOOL_NAMES = frozenset({"keyword_search", "vector_search"})
-_COMPLETED_SEARCH_PREFIXES = ("[block_id:", "（関連する教材が見つかりませんでした）")
+_COMPLETED_SEARCH_PREFIXES = (
+    "[block_id:",
+    "（関連する教材が見つかりませんでした）",
+    "（表示できる教材はありませんでした）",
+)
 
 
 class RequestCounter:
