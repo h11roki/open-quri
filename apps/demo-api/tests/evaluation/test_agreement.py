@@ -1,5 +1,6 @@
 """採点器と人の判定の一致のテスト"""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -50,6 +51,8 @@ def test_不合格の再現率とκを手計算の値と比べる() -> None:
     assert correctness.overall.human_fail_count == 3
     assert correctness.overall.fail_recall == pytest.approx(2 / 3)
     assert correctness.overall.kappa == pytest.approx((0.8 - 0.58) / (1 - 0.58))
+    assert correctness.overall.pass_recall == pytest.approx(6 / 7)
+    assert correctness.overall.match_rate == pytest.approx(0.8)
     assert faithfulness.criterion == "忠実さ"
     assert faithfulness.overall.fail_recall is None
     assert faithfulness.overall.kappa is None
@@ -68,7 +71,14 @@ def test_不合格の再現率が8割以上かつκが6割以上のときだけ�
     fail_recall: float | None, kappa: float | None, is_usable: bool
 ) -> None:
     agreement = Agreement(
-        label_count=10, human_fail_count=5, unjudged_count=0, fail_recall=fail_recall, kappa=kappa
+        label_count=10,
+        human_fail_count=5,
+        unjudged_count=0,
+        fail_recall=fail_recall,
+        fail_recall_interval=None,
+        pass_recall=1.0,
+        match_rate=1.0,
+        kappa=kappa,
     )
 
     assert agreement.is_usable is is_usable
@@ -195,3 +205,33 @@ def test_空か文字コードの違うラベルを断る(tmp_path: Path, conten
 
     with pytest.raises(AgreementError):
         load_labels(path)
+
+
+def test_不合格の再現率に95パーセント区間を付ける() -> None:
+    grades = [FAIL] * 18 + [PASS] * 2
+    correctness = measure_agreement([_judged_run(*grades)], _labels(*[FAIL] * 20)).correctness
+
+    interval = correctness.overall.fail_recall_interval
+    assert interval is not None
+    assert (interval.lower, interval.upper) == pytest.approx((0.699, 0.972), abs=0.001)
+    assert correctness.overall.pass_recall is None
+
+
+@pytest.mark.parametrize(("fail_count", "is_enough"), [(29, False), (30, True)])
+def test_人の不合格が30件あるかを基準とは別に示す(fail_count: int, is_enough: bool) -> None:
+    grades = [FAIL] * fail_count + [PASS] * 5
+    overall = measure_agreement([_judged_run(*grades)], _labels(*grades)).correctness.overall
+
+    assert overall.has_enough_human_fails is is_enough
+    assert overall.is_usable
+
+
+def test_忠実さのラベルが無ければ正答だけの一致を出す(tmp_path: Path) -> None:
+    path = tmp_path / "labels.jsonl"
+    fields = {"run_started_at": STARTED_AT.isoformat(), "case_id": "0", "correctness": "不合格"}
+    path.write_text(json.dumps(fields), encoding="utf-8")
+
+    report = measure_agreement([_judged_run(FAIL)], load_labels(path))
+
+    assert report.correctness.overall.fail_recall == 1.0
+    assert report.faithfulness is None

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 _RESAMPLE_COUNT = 10_000
 _RANDOM_SEED = 0
+_Z_95 = 1.96
 
 
 @dataclass(frozen=True)
@@ -33,3 +34,12 @@ def bootstrap_mean(values: Sequence[float]) -> Interval:
 def percentile_95(values: Sequence[float]) -> float:
     """95 パーセンタイル（最近順位法。実際に測った値のどれかになる）"""
     return sorted(values)[math.ceil(len(values) * 0.95) - 1]
+
+
+def wilson_interval(success_count: int, total: int) -> Interval:
+    """割合の 95% 区間（ウィルソンの方法。件数が少なくても 0 と 1 を超えない）"""
+    rate = success_count / total
+    scale = 1 + _Z_95**2 / total
+    center = (rate + _Z_95**2 / (2 * total)) / scale
+    margin = _Z_95 * math.sqrt(rate * (1 - rate) / total + _Z_95**2 / (4 * total**2)) / scale
+    return Interval(lower=center - margin, upper=center + margin)
