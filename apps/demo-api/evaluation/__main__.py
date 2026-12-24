@@ -18,10 +18,16 @@ from pydantic_ai.models import Model
 from evaluation.agreement import AgreementError, load_labels, measure_agreement
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
 from evaluation.comparison import ComparisonError, compare_runs
-from evaluation.gate import GateError, decide_gate, record_regression
+from evaluation.gate import decide_gate
 from evaluation.gate_check import RECORD_PATH, GateCheckError, answer_fingerprint, check_change
 from evaluation.gate_policy import GatePolicy, PolicyError, load_policy
-from evaluation.gate_record import FullSetRecord, GateRecord, GateRecordError, save_gate_record
+from evaluation.gate_record import (
+    FullSetRecord,
+    GateError,
+    GateRecord,
+    GateRecordError,
+    save_gate_record,
+)
 from evaluation.gate_report import format_gate_report
 from evaluation.judge import JudgeError, identify_judge, judge_run, read_searched_blocks
 from evaluation.lines import LineOutcome, LinesError, check_lines, load_lines, measure_side
@@ -39,6 +45,7 @@ from evaluation.record import (
     load_agreement_record,
     save_record,
 )
+from evaluation.regression import record_regression
 from evaluation.report import (
     format_agreement_summary,
     format_agreement_table,

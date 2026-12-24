@@ -1,11 +1,9 @@
 """品質ゲートの段階 1 と 2 の合否。線と理由は docs/adr/0007-quality-gate.md"""
 
-from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from evaluation.cases import Answerable, EvalCase
 from evaluation.comparison import (
     ACCEPTED_CORRECTNESS_DROP,
     REQUIRED_QUESTION_PERCENT,
@@ -18,12 +16,11 @@ from evaluation.gate_record import (
     GateRecord,
     RegressionCaseRecord,
     RegressionRecord,
-    RegressionRule,
+    find_correctness_metric,
+    measured_conditions,
 )
 from evaluation.lines import AcceptanceLines, LineOutcome, LineResult, check_lines
-from evaluation.metrics import CORRECTNESS_LABEL, score_run
 from evaluation.record import ComparisonRecord, SideRecord
-from evaluation.run_store import Answered, CaseResult, Run
 
 
 class Severity(Enum):
@@ -35,10 +32,6 @@ class Stage(Enum):
     CHECK = "照合"
     REGRESSION = "段階 1"
     FULL_SET = "段階 2"
-
-
-class GateError(Exception):
-    """品質ゲートに渡せない組み合わせの実行"""
 
 
 @dataclass(frozen=True)
@@ -60,54 +53,6 @@ class GateDecision:
         return all(one.severity is not Severity.STOP for one in self.findings)
 
 
-def record_regression(runs: Sequence[Run], *, fingerprint: str) -> RegressionRecord:
-    """
-    Raises:
-        GateError: 質問、コミット、モデル、索引、採点器などのどれかが違う実行が混ざっている、
-            同じ実行が 2 回ある
-    """
-    sides = [SideRecord.from_runs([run]) for run in runs]
-    if (
-        any(run.cases != runs[0].cases for run in runs)
-        or len({(side.git_commit, side.judge, _conditions(side)) for side in sides}) > 1
-    ):
-        raise GateError("退行ケースの実行に、条件の違うものが混ざっています")
-    if len({run.manifest.started_at for run in runs}) < len(runs):
-        raise GateError("退行ケースの同じ実行が 2 回渡されています")
-    return RegressionRecord(
-        fingerprint=fingerprint, side=SideRecord.from_runs(runs), cases=measure_regression(runs)
-    )
-
-
-def measure_regression(runs: Sequence[Run]) -> tuple[RegressionCaseRecord, ...]:
-    """同じ退行ケースを測った実行から、質問ごとに合格した回と破ったルールを数える"""
-    values_by_run = [
-        {metric.label: metric.values for metric in score_run(run).metrics} for run in runs
-    ]
-    records = []
-    for position, case in enumerate(runs[0].cases):
-        broken_by_run = [
-            _broken_rules(case, run.results[position], values)
-            for run, values in zip(runs, values_by_run, strict=True)
-        ]
-        failed_count = sum(map(bool, broken_by_run))
-        undecided_count = sum(
-            not broken and case.id not in values.get(CORRECTNESS_LABEL, {})
-            for broken, values in zip(broken_by_run, values_by_run, strict=True)
-        )
-        records.append(
-            RegressionCaseRecord(
-                case_id=case.id,
-                kind=case.kind,
-                passed_count=len(runs) - failed_count - undecided_count,
-                failed_count=failed_count,
-                undecided_count=undecided_count,
-                broken_rules=Counter(rule for broken in broken_by_run for rule in broken),
-            )
-        )
-    return tuple(records)
-
-
 def decide_gate(record: GateRecord, *, policy: GatePolicy, floor: AcceptanceLines) -> GateDecision:
     """記録の数字だけから合否を決める。記録に書かれた判定の文字は、通す理由に使わない"""
     regression = tuple(_check_regression(record.regression, policy))
@@ -122,7 +67,7 @@ def decide_gate(record: GateRecord, *, policy: GatePolicy, floor: AcceptanceLine
     return GateDecision(
         findings=(
             *regression,
-            *_check_same_conditions(record.regression, record.full_set),
+            *_check_samemeasured_conditions(record.regression, record.full_set),
             *_check_sides(record.full_set.comparison, policy),
             *_check_correctness(record.full_set.comparison, policy),
             *_check_floor(floor_results),
@@ -138,25 +83,6 @@ def is_judge_confirmed(comparison: ComparisonRecord) -> bool:
         and agreement.judge == after.judge
         and agreement.is_usable_for(after.model_name)
     )
-
-
-def _broken_rules(
-    case: EvalCase, result: CaseResult, values: Mapping[str, Mapping[str, float]]
-) -> list[RegressionRule]:
-    chat = result.chat
-    if not isinstance(chat, Answered):
-        return [RegressionRule.ANSWERED]
-    kept = {
-        RegressionRule.SEARCHED: bool(chat.searches),
-        RegressionRule.SEARCHES_SUCCEEDED: chat.failed_search_count == 0,
-        RegressionRule.CORRECT: values.get(CORRECTNESS_LABEL, {}).get(case.id) != 0,
-    }
-    if isinstance(case.expectation, Answerable):
-        kept[RegressionRule.EVIDENCE_FOUND] = values["根拠の再現率"][case.id] == 1
-        kept[RegressionRule.EVIDENCE_CITED] = values["出典の再現率"].get(case.id) != 0
-    else:
-        kept[RegressionRule.NOTHING_CITED] = values["答えが無い質問に付いた出典の数"][case.id] == 0
-    return [rule for rule, is_kept in kept.items() if not is_kept]
 
 
 def _check_regression(record: RegressionRecord, policy: GatePolicy) -> Iterator[Finding]:
@@ -175,7 +101,7 @@ def _check_regression(record: RegressionRecord, policy: GatePolicy) -> Iterator[
     if dropped:
         yield stop(
             f"退行ケース {len(record.cases)} 件中 {len(dropped)} 件が落ちた: "
-            f"{'、'.join(map(_format_dropped, dropped))}"
+            f"{'、'.join(map(_describe_dropped, dropped))}"
         )
     undecided = [case for case in record.cases if not case.is_dropped and not case.is_kept]
     if undecided:
@@ -185,9 +111,11 @@ def _check_regression(record: RegressionRecord, policy: GatePolicy) -> Iterator[
         )
 
 
-def _format_dropped(case: RegressionCaseRecord) -> str:
-    rules = "、".join(f"{rule} ×{count}" for rule, count in case.broken_rules.items())
-    return f"{case.case_id}（{case.run_count} 回中 {case.failed_count} 回不合格。破ったルール: {rules}）"
+def _describe_dropped(case: RegressionCaseRecord) -> str:
+    return (
+        f"{case.case_id}（{case.run_count} 回中 {case.failed_count} 回不合格。"
+        f"破ったルール: {case.broken_rules_text}）"
+    )
 
 
 def _find_side_problems(side: SideRecord, policy: GatePolicy) -> Iterator[str]:
@@ -200,13 +128,13 @@ def _find_side_problems(side: SideRecord, policy: GatePolicy) -> Iterator[str]:
         yield "調整用の評価セットと違う質問で測っている"
 
 
-def _check_same_conditions(
+def _check_samemeasured_conditions(
     regression: RegressionRecord, full_set: FullSetRecord
 ) -> Iterator[Finding]:
     before, after = full_set.comparison.before, full_set.comparison.after
-    if (regression.fingerprint, _conditions(regression.side), regression.side.judge) != (
+    if (regression.fingerprint, measured_conditions(regression.side), regression.side.judge) != (
         full_set.after_fingerprint,
-        _conditions(after),
+        measured_conditions(after),
         after.judge,
     ):
         yield Finding(
@@ -214,22 +142,12 @@ def _check_same_conditions(
             Stage.FULL_SET,
             "段階 1 と 2 で測った条件が違う（コード、モデル、温度、埋め込み、索引、採点器のどれか）",
         )
-    if _conditions(before) != _conditions(after):
+    if measured_conditions(before) != measured_conditions(after):
         yield Finding(
             Severity.CAUTION,
             Stage.FULL_SET,
             "前後でモデル、温度、埋め込み、索引のどれかが違う。コードだけの差ではない",
         )
-
-
-def _conditions(side: SideRecord) -> tuple[object, ...]:
-    return (
-        side.llm_provider,
-        side.model_name,
-        side.temperature,
-        side.embedding_model,
-        side.index_sha256,
-    )
 
 
 def _check_sides(comparison: ComparisonRecord, policy: GatePolicy) -> Iterator[Finding]:
@@ -246,7 +164,7 @@ def _check_sides(comparison: ComparisonRecord, policy: GatePolicy) -> Iterator[F
 
 
 def _check_correctness(comparison: ComparisonRecord, policy: GatePolicy) -> Iterator[Finding]:
-    metric = next((one for one in comparison.metrics if one.label == CORRECTNESS_LABEL), None)
+    metric = find_correctness_metric(comparison)
     correctness = comparison.correctness
     if (
         metric is None

@@ -11,11 +11,16 @@ from pydantic import Field, NonNegativeInt, ValidationError, model_validator
 
 from evaluation.cases import CaseKind, FrozenModel
 from evaluation.lines import SideMeasurements
-from evaluation.record import ComparisonRecord, SideRecord
+from evaluation.metrics import CORRECTNESS_LABEL
+from evaluation.record import ComparisonRecord, MetricRecord, SideRecord
 
 
 class GateRecordError(Exception):
     """ゲートの記録を書けない、または読めない"""
+
+
+class GateError(Exception):
+    """品質ゲートの記録にできない組み合わせの実行"""
 
 
 class RegressionRule(StrEnum):
@@ -49,6 +54,10 @@ class RegressionCaseRecord(FrozenModel):
     @property
     def is_kept(self) -> bool:
         return self.passed_count * 2 > self.run_count
+
+    @property
+    def broken_rules_text(self) -> str:
+        return "、".join(f"{rule} ×{count}" for rule, count in self.broken_rules.items())
 
     @model_validator(mode="after")
     def _ensure_failures_have_rules(self) -> Self:
@@ -89,6 +98,21 @@ class GateRecord(FrozenModel):
 
     regression: RegressionRecord
     full_set: FullSetRecord | None
+
+
+def measured_conditions(side: SideRecord) -> tuple[object, ...]:
+    """コードと採点器のほかに、答えを変えうる条件"""
+    return (
+        side.llm_provider,
+        side.model_name,
+        side.temperature,
+        side.embedding_model,
+        side.index_sha256,
+    )
+
+
+def find_correctness_metric(comparison: ComparisonRecord) -> MetricRecord | None:
+    return next((one for one in comparison.metrics if one.label == CORRECTNESS_LABEL), None)
 
 
 def save_gate_record(path: Path, record: GateRecord) -> None:

@@ -14,7 +14,7 @@ from evaluation.gate_check import GateCheckError, answer_fingerprint, check_chan
 from evaluation.gate_record import GateRecord
 from evaluation.judge import identify_judge
 from evaluation.run_store import Grade
-from tests.evaluation.test_gate import (
+from tests.evaluation.gate_builders import (
     FLOOR,
     JUDGE,
     POLICY,

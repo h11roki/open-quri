@@ -9,7 +9,13 @@ import pytest
 from evaluation.gate_record import GateRecord, GateRecordError, parse_gate_record, save_gate_record
 from evaluation.run_store import Grade
 from tests.evaluation.conftest import answered
-from tests.evaluation.test_gate import CASES, make_record, make_run, passing_record, regression_runs
+from tests.evaluation.gate_builders import (
+    CASES,
+    make_record,
+    make_run,
+    passing_record,
+    regression_runs,
+)
 
 
 def test_記録を保存して読むと同じ内容に戻る(tmp_path: Path) -> None:

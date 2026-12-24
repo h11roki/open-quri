@@ -1,8 +1,13 @@
 """品質ゲートの結果を Markdown の表にする"""
 
 from evaluation.gate import GateDecision
-from evaluation.gate_record import FullSetRecord, GateRecord, RegressionCaseRecord, RegressionRecord
-from evaluation.metrics import CORRECTNESS_LABEL
+from evaluation.gate_record import (
+    FullSetRecord,
+    GateRecord,
+    RegressionCaseRecord,
+    RegressionRecord,
+    find_correctness_metric,
+)
 from evaluation.report import format_agreement_summary, format_lines_table
 
 
@@ -58,16 +63,15 @@ def _format_regression(record: RegressionRecord) -> str:
 
 
 def _format_case(case: RegressionCaseRecord) -> str:
-    rules = "、".join(f"{rule} ×{count}" for rule, count in case.broken_rules.items()) or "-"
     return (
         f"| {_escape(case.case_id)} | {case.kind} | {case.passed_count}/{case.run_count} "
-        f"| {case.failed_count} | {case.undecided_count} | {rules} |"
+        f"| {case.failed_count} | {case.undecided_count} | {case.broken_rules_text or '-'} |"
     )
 
 
 def _format_full_set(record: FullSetRecord) -> str:
     comparison = record.comparison
-    metric = next((one for one in comparison.metrics if one.label == CORRECTNESS_LABEL), None)
+    metric = find_correctness_metric(comparison)
     lines = [
         "### 段階 2: 変更前との比較",
         "",

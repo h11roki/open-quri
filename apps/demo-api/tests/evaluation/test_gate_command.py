@@ -23,7 +23,7 @@ from evaluation.run_store import (
 )
 from src.config import AgentSettings
 from tests.evaluation.conftest import FakeLlmProvider, make_searching_model
-from tests.evaluation.test_gate import (
+from tests.evaluation.gate_builders import (
     AGREEMENT,
     FLOOR,
     JUDGE,
