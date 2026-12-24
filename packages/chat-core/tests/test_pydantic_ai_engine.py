@@ -1533,12 +1533,14 @@ class TestAnswerTimeLimit:
         )
         events: list[object] = []
 
-        with pytest.raises(UsageLimitExceeded, match="0.2 seconds"):
-            async with asyncio.timeout(2):
-                async for event in engine.stream_response("質問", ()):
-                    events.append(event)
+        try:
+            with pytest.raises(UsageLimitExceeded, match="0.2 seconds"):
+                async with asyncio.timeout(2):
+                    async for event in engine.stream_response("質問", ()):
+                        events.append(event)
+        finally:
+            released.set()
 
-        released.set()
         assert events == [TextDelta(content="途中まで")]
 
     async def test_文字が途切れず届き続けても上限で打ち切る(self) -> None:

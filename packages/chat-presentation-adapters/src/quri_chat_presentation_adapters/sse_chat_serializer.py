@@ -280,7 +280,7 @@ async def serialize_chat_stream(
             yield chunk
         return
     except UsageLimitExceeded as e:
-        # 送り直しても必ず再発するのは会話が長すぎる場合だけなので、そのときだけ新しいチャットを促す（#1451）
+        # 会話が長すぎる場合は送り直しても必ず再発するので、新しいチャットを促す（#1451）
         if "per_request_input_tokens_limit" in str(e):
             logger.warning("Per-request input tokens limit exceeded: %s", e)
             for chunk in _emit_error_and_close(
@@ -294,7 +294,7 @@ async def serialize_chat_stream(
             ):
                 yield chunk
             return
-        logger.exception("Usage limit exceeded: %s", e)
+        logger.warning("Usage limit exceeded: %s", e)
         for chunk in _emit_error_and_close(
             started,
             text_started,
