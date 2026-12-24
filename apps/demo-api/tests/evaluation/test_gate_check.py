@@ -242,6 +242,24 @@ def test_PRで下げた線ではなく_マージ先の線で記録を判定す�
     assert any("絶対の下限を満たさない" in stop for stop in _stops(repo, base, head))
 
 
+def test_PRで減らした一覧ではなく_マージ先の一覧で記録を判定する(repo: Repo, base: str) -> None:
+    full = passing_record()
+    trimmed = full.model_copy(
+        update={
+            "regression": full.regression.model_copy(update={"cases": full.regression.cases[1:]})
+        }
+    )
+    code = repo.commit(
+        {
+            ENGINE: "top_k = 1\n",
+            POLICY_FILE: _json(POLICY.model_dump_json(), regression_case_ids=["a1", "n0"]),
+        }
+    )
+    head = repo.commit({RECORD: _record(repo, before=base, after=code, record=trimmed)})
+
+    assert any("退行ケースが一覧と違う" in stop for stop in _stops(repo, base, head))
+
+
 @pytest.mark.parametrize("content", [None, "{}", "壊れた JSON"])
 def test_記録を消すか壊す変更を止める(content: str | None, repo: Repo, base: str) -> None:
     head = repo.commit({RECORD: content})

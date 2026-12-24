@@ -319,7 +319,28 @@ def test_採点できない質問が多くて比べられなければ止める()
     ungraded = {f"a{index}": None for index in range(2, 9)}
     after = [make_run(CASES, 10 + position, grades=ungraded) for position in range(3)]
 
-    assert "正答率の差を判定できない" in _stops(make_record(after=after))
+    record = make_record(after=after)
+    rewritten = GateRecord.model_validate_json(
+        record.model_dump_json().replace("判定できない", "差があるとは言えない")
+    )
+
+    assert "正答率の差を判定できない" in _stops(record)
+    assert "正答率の差を判定できない" in _stops(rewritten)
+
+
+def test_調整用が30件に満たなければ_全部測っていても判定できない() -> None:
+    cases = CASES[:20]
+    policy = POLICY.model_copy(update={"case_count": 20, "regression_case_ids": ("a0", "a1")})
+    regression = [make_run(CASES[:2], 100 + position) for position in range(3)]
+    before, after = (
+        [make_run(cases, first + position) for position in range(3)] for first in (0, 10)
+    )
+
+    decision = decide_gate(
+        make_record(regression=regression, before=before, after=after), policy=policy, floor=FLOOR
+    )
+
+    assert "正答率の差を判定できない" in _messages(decision.findings, Severity.STOP)
 
 
 def test_絶対の下限を割ったら_悪化していなくても止める() -> None:
