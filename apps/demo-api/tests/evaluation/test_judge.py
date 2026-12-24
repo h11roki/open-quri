@@ -137,8 +137,10 @@ async def test_要点は抜けが無く述べているときだけ合格にす�
         lambda _prompt: {"quote": "写した文", "missing": missing, "status": status},
     )
 
-    assert isinstance(judgement, Judged)
-    assert judgement.grade is grade
+    shortage = "、回答に無いもの: 条件" if "条件" in missing else ""
+    assert judgement == Judged(
+        reason=f"要点「要点」: {status}: 「写した文」{shortage}", grade=grade
+    )
 
 
 @pytest.mark.parametrize(
@@ -167,23 +169,50 @@ async def test_要点を1つずつ調べて全部述べているときだけ合�
     assert all(point in judgement.reason for point in status_of)
 
 
-@pytest.mark.parametrize(
-    ("first_status", "expected"),
-    [("述べている", JudgementFailed), ("述べていない", Judged)],
-)
-async def test_採点できなかった要点があれば抜けが見つかったときだけ不合格と決める(
-    first_status: str, expected: type[Judged | JudgementFailed]
-) -> None:
+async def _judge_when_second_key_point_fails(first_status: str) -> CriterionJudgement:
     def answer_of(prompt: str) -> dict[str, object]:
         if "二つ目の要点" in prompt:
             raise UnauthorizedSSOTokenError
         return {"quote": "", "missing": [], "status": first_status}
 
-    judgement = await _judge_correctness(
+    return await _judge_correctness(
         answerable("a", {1}, key_points=("一つ目の要点", "二つ目の要点")), answer_of
     )
 
-    assert isinstance(judgement, expected)
+
+async def test_採点できなかった要点があり残りを述べていれば採点できなかったと記録する() -> None:
+    assert isinstance(await _judge_when_second_key_point_fails("述べている"), JudgementFailed)
+
+
+async def test_不合格の要点があればほかを採点できなくても不合格とし失敗も理由に残す() -> None:
+    judgement = await _judge_when_second_key_point_fails("述べていない")
+
+    assert isinstance(judgement, Judged)
+    assert judgement.grade is Grade.FAIL
+    assert "採点できなかった要点: UnauthorizedSSOTokenError" in judgement.reason
+
+
+async def test_答えが無い質問と要点を別の指示で採点する() -> None:
+    instructions: list[str] = []
+    grade = judging_model(lambda _prompt: Grade.PASS).function
+    assert grade is not None
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        instructions.append(info.instructions or "")
+        response = grade(messages, info)
+        assert isinstance(response, ModelResponse)
+        return response
+
+    await judge_run(
+        run([unanswerable("a"), answerable("b", {1})], [result(i, answered()) for i in "ab"]),
+        judge=JUDGE,
+        model=FunctionModel(respond),
+        block_texts={},
+    )
+
+    no_answer, _, key_point, _ = instructions
+    assert "教材とどう関わるか" in no_answer
+    assert "1 つの要点を、回答が述べているか" in key_point
 
 
 async def test_検索で何も得ていない回答の忠実さの採点には教材が無いと渡す() -> None:

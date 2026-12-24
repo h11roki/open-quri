@@ -121,7 +121,7 @@ def _grade_key_point(key_point: str, finding: _KeyPointFinding) -> Judged:
             grade = Grade.UNSURE
     shortage = f"、回答に無いもの: {'、'.join(missing)}" if missing else ""
     return Judged(
-        reason=f"要点「{key_point}」を{finding.status}: 「{finding.quote}」{shortage}", grade=grade
+        reason=f"要点「{key_point}」: {finding.status}: 「{finding.quote}」{shortage}", grade=grade
     )
 
 
@@ -143,12 +143,17 @@ def _grade_faithfulness(answer: _Answer) -> Judged:
 def _combine_key_points(judgements: Sequence[CriterionJudgement]) -> CriterionJudgement:
     """不合格の要点が 1 つでもあれば、ほかの要点を採点できなくても不合格と決まる"""
     judged = [judgement for judgement in judgements if isinstance(judgement, Judged)]
+    failures = [judgement for judgement in judgements if isinstance(judgement, JudgementFailed)]
     grades = {judgement.grade for judgement in judged}
-    failure = next((one for one in judgements if isinstance(one, JudgementFailed)), None)
-    if failure and Grade.FAIL not in grades:
-        return failure
+    if failures and Grade.FAIL not in grades:
+        return failures[0]
     return Judged(
-        reason="\n".join(judgement.reason for judgement in judged),
+        reason="\n".join(
+            (
+                *(judgement.reason for judgement in judged),
+                *(f"採点できなかった要点: {failure.reason}" for failure in failures),
+            )
+        ),
         grade=next(grade for grade in (Grade.FAIL, Grade.UNSURE, Grade.PASS) if grade in grades),
     )
 
