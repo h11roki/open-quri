@@ -1543,11 +1543,16 @@ class TestAnswerTimeLimit:
 
         assert events == [TextDelta(content="途中まで")]
 
-    async def test_文字が途切れず届き続けても上限で打ち切る(self) -> None:
+    async def test_文字が途切れず届き続けても上限で打ち切り_生成も止める(self) -> None:
+        generation_stopped = asyncio.Event()
+
         async def never_end(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
-            while True:
-                yield "あ"
-                await asyncio.sleep(0.01)
+            try:
+                while True:
+                    yield "あ"
+                    await asyncio.sleep(0.01)
+            finally:
+                generation_stopped.set()
 
         engine = PydanticAIChatEngine(
             model=FunctionModel(stream_function=never_end), answer_time_limit_s=0.2
@@ -1557,6 +1562,8 @@ class TestAnswerTimeLimit:
             async with asyncio.timeout(2):
                 async for _ in engine.stream_response("質問", ()):
                     pass
+
+        await asyncio.wait_for(generation_stopped.wait(), timeout=1)
 
     async def test_答え終えていれば受け取りが上限より遅れても最後まで届く(self) -> None:
         async def answer(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:

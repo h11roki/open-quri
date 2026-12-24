@@ -23,7 +23,7 @@ from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import BedrockLlmProvider
 from src.main import create_app
 from tests.conftest import FakeEmbedder, parse_sse_events
-from tests.fake_bedrock_api import FakeBedrockApi, _event_stream_message, model_turn
+from tests.fake_bedrock_api import FakeBedrockApi, model_turn
 
 _ANSWER = "パーセプトロンは最も単純なニューラルネットワークです。"
 _QUESTION = "パーセプトロンとは？"
@@ -162,28 +162,24 @@ class TestBedrockChat:
         )
 
     @pytest.mark.parametrize(
-        ("usage", "error_code"),
+        ("input_tokens", "output_tokens", "error_code"),
         [
-            ({"inputTokens": 50_001, "outputTokens": 5}, "usage_limit_exceeded"),
-            ({"inputTokens": 10, "outputTokens": 250_000}, "generation_failed"),
+            (50_001, 5, "usage_limit_exceeded"),
+            (10, 249_991, "generation_failed"),
         ],
         ids=["1 要求の入力", "1 回答の合計"],
     )
     async def test_トークンの上限を超えた回答は全文が届いたあとにエラーになり保存されない(
         self,
-        usage: dict[str, int],
+        input_tokens: int,
+        output_tokens: int,
         error_code: str,
         bedrock_index_conn: IndexConnection,
         tmp_path: Path,
     ) -> None:
-        usage_event = _event_stream_message(
-            "metadata",
-            {
-                "usage": usage | {"totalTokens": sum(usage.values())},
-                "metrics": {"latencyMs": 1},
-            },
+        api = FakeBedrockApi(
+            [model_turn(_ANSWER, input_tokens=input_tokens, output_tokens=output_tokens)]
         )
-        api = FakeBedrockApi([model_turn(_ANSWER) + usage_event])
 
         events = await _post_chat(api, bedrock_index_conn, tmp_path)
 

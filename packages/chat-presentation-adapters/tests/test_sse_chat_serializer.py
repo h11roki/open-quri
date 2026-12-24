@@ -6,6 +6,7 @@ ThreadConfirmed 欠落時の安全策をカバーする。
 """
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from uuid import uuid4
 
@@ -322,8 +323,8 @@ class TestErrorSequence:
             "The answer took longer than the limit of 60.0 seconds",
         ],
     )
-    async def test_会話の長さ以外の上限に当たったら回答を生成できなかったと伝える(
-        self, reason: str
+    async def test_会話の長さ以外の上限に当たったら回答を生成できなかったと伝え_警告を1行残す(
+        self, reason: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         """「会話が長すぎる」という誤った案内も、不具合に見える案内もしない（#1451）"""
         chunks = await _collect(
@@ -334,6 +335,10 @@ class TestErrorSequence:
         events = _parse(chunks)
         error = next(e for e in events if e["type"] == "error")
         assert error["errorCode"] == "generation_failed"
+        [record] = caplog.records
+        assert record.levelno == logging.WARNING
+        assert record.exc_info is None
+        assert record.getMessage().startswith(f"Usage limit exceeded: {reason}")
 
     async def test_start前の例外でも契約を補完して閉じる(self) -> None:
         """ThreadConfirmed 到達前に例外が起きても start 以降を補完する"""
