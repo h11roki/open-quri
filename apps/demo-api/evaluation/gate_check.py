@@ -133,8 +133,13 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
         head: PR のコミット
 
     Raises:
-        GateCheckError: コミットが無い、git を実行できない
+        GateCheckError: コミットが無い、git を実行できない、履歴が途中までしか無い
     """
+    if _git(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+        raise GateCheckError(
+            "履歴が途中までしか無く、main から戻された変更を見分けられません。"
+            "全部の履歴を取ってから照合してください（git fetch --unshallow）"
+        )
     before, after = _Snapshot(repo, base), _Snapshot(repo, head)
     if _git(repo, "rev-list", "--max-count=1", base, f"^{head}"):
         return _stopped(
@@ -317,20 +322,20 @@ class _PastState(Enum):
 def _find_past_state(before: _Snapshot, after: _Snapshot) -> _PastState | None:
     """記録とコードの組が、マージ先に前にあったか。ブランチの途中のコミットは数えない
 
-    その前と後の両方に同じコードがあれば、入れたあとに戻された変更とみなす。通ったかは、そのときの線で
-    判定する。今の線で判定すると、線を上げたあとに戻せなくなる。
+    そのコードが最初に入ったときより前のコードへ、あとで戻っていれば、戻された変更とみなす。通ったかは、
+    そのときの線で判定する。今の線で判定すると、線を上げたあとに戻せなくなる。
     """
-    commits = _git(
-        before.repo, "rev-list", "--first-parent", before.commit, "--", f":/{RECORD_PATH}"
-    ).split()
+    paths = [f":/{path}" for path in (RECORD_PATH, *_ANSWER_PATHS)]
+    commits = _git(before.repo, "rev-list", "--first-parent", before.commit, "--", *paths).split()
     snapshots = [_Snapshot(before.repo, commit) for commit in commits]
     states = [(one.entries.get(RECORD_PATH), one.fingerprint) for one in snapshots]
     fingerprints = [one.fingerprint for one in snapshots]
     target = (after.entries.get(RECORD_PATH), after.fingerprint)
     if target not in states:
         return None
-    latest = states.index(target)
-    if set(fingerprints[:latest]) & set(fingerprints[latest + 1 :]) - {after.fingerprint}:
+    newer = fingerprints[: states.index(target)]
+    first_position = len(fingerprints) - fingerprints[::-1].index(after.fingerprint)
+    if set(newer) & set(fingerprints[first_position:]):
         return _PastState.REVERTED
     has_passed = any(
         _passed_with_own_lines(snapshot)

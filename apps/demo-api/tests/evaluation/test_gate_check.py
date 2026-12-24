@@ -4,7 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -18,6 +18,7 @@ from tests.evaluation.gate_builders import (
     FLOOR,
     JUDGE,
     POLICY,
+    Repo,
     full_runs,
     make_record,
     passing_record,
@@ -42,36 +43,6 @@ BASE_FILES = {
     FLOOR_FILE: FLOOR.model_dump_json(),
     ACCEPTANCE_FILE: FLOOR.model_dump_json(),
 }
-
-
-class Repo:
-    def __init__(self, path: Path):
-        self.path = path
-        if not path.exists():
-            path.mkdir()
-            self.git("init", "-q", "-b", "main")
-
-    def git(self, *args: str) -> str:
-        return subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-            cwd=self.path,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-
-    def commit(self, files: Mapping[str, str | None]) -> str:
-        """None のファイルは消す"""
-        for name, content in files.items():
-            path = self.path / name
-            if content is None:
-                path.unlink()
-                continue
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        self.git("add", "-A")
-        self.git("commit", "-q", "--allow-empty", "-m", "x")
-        return self.git("rev-parse", "HEAD")
 
 
 @pytest.fixture(scope="session")
@@ -326,6 +297,69 @@ def test_測り直して戻された変更も_測り直さずに入れ直せな�
     head = repo.commit({ENGINE: "top_k = 6\n", RECORD: bad})
 
     assert any("main から戻された変更" in stop for stop in _stops(repo, reverted, head))
+
+
+def _measured(repo: Repo, base: str, engine: str) -> dict[str, str | None]:
+    """engine に変えて測った PR のファイル。ブランチは進めない"""
+    code = repo.commit({ENGINE: engine})
+    files = {ENGINE: engine, RECORD: _record(repo, before=base, after=code)}
+    repo.git("reset", "-q", "--hard", base)
+    return files
+
+
+def test_測り直して入れ直した変更をもう一度戻せて_同じ記録での入れ直しは止める(
+    repo: Repo, base: str
+) -> None:
+    good = {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
+    bad = _measured(repo, base, "top_k = 1\n")
+    remeasured = bad | {RECORD: f"{bad[RECORD]}\n"}
+
+    merged = repo.commit(bad)
+    reverted = repo.commit(good)
+    merged_again = repo.commit(remeasured)
+    reverted_again = repo.commit(good)
+    relanded = repo.commit(remeasured)
+
+    assert _stops(repo, merged, reverted) == []
+    assert _stops(repo, reverted, merged_again) == []
+    assert _stops(repo, merged_again, reverted_again) == []
+    (stop,) = _stops(repo, reverted_again, relanded)
+    assert "main から戻された変更" in stop
+
+
+def test_コミットを分けたままマージして戻した変更も_入れ直しを止める(repo: Repo, base: str) -> None:
+    good = {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
+    bad = _measured(repo, base, "top_k = 1\n")
+    repo.commit({ENGINE: bad[ENGINE]})
+    merged = repo.commit({RECORD: bad[RECORD]})
+    repo.commit({RECORD: good[RECORD]})
+    reverted = repo.commit({ENGINE: good[ENGINE]})
+    repo.commit({ENGINE: bad[ENGINE]})
+    relanded = repo.commit({RECORD: bad[RECORD]})
+
+    assert _stops(repo, merged, reverted) == []
+    (stop,) = _stops(repo, reverted, relanded)
+    assert "main から戻された変更" in stop
+
+
+def test_コードだけを赤のまま戻したあとも_入れ直しを止める(repo: Repo, base: str) -> None:
+    bad = _measured(repo, base, "top_k = 1\n")
+    repo.commit(bad)
+    reverted = repo.commit({ENGINE: BASE_FILES[ENGINE]})
+    relanded = repo.commit({ENGINE: bad[ENGINE]})
+
+    (stop,) = _stops(repo, reverted, relanded)
+
+    assert "main から戻された変更" in stop
+
+
+def test_履歴が途中までしか無ければ_照合せずに断る(repo: Repo, base: str, tmp_path: Path) -> None:
+    head = repo.commit({"docs/a.md": "文書\n"})
+    shallow = tmp_path / "shallow"
+    repo.git("clone", "-q", "--depth", "2", f"file://{repo.path}", str(shallow))
+
+    with pytest.raises(GateCheckError, match="全部の履歴"):
+        check_change(shallow, base=base, head=head)
 
 
 @pytest.mark.parametrize("is_measured", [True, False], ids=["落ちた記録", "測っていないコード"])

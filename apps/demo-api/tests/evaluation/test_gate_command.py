@@ -28,6 +28,7 @@ from tests.evaluation.gate_builders import (
     FLOOR,
     JUDGE,
     POLICY,
+    Repo,
     full_runs,
     passing_record,
     regression_runs,
@@ -172,19 +173,38 @@ def test_退行ケースの実行に条件の違うものが混ざれば断る(
     assert "条件の違うもの" in capsys.readouterr().err
 
 
-def test_照合の結果を終了コードと表で返す(capsys: pytest.CaptureFixture[str]) -> None:
-    exit_code = main(["gate-check", "--base", HEAD, "--head", HEAD])
+@pytest.fixture
+def small_repo(tmp_path: Path) -> Repo:
+    """CI の checkout は履歴が途中までなので、このリポジトリ自身は照合に使わない"""
+    return Repo(tmp_path / "repo")
 
+
+def test_照合の結果を終了コードと表で返す(
+    small_repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = small_repo.commit({"docs/a.md": "文書\n"})
+    head = small_repo.commit({"packages/chat-core/src/engine.py": "top_k = 1\n"})
+    command = ("gate-check", "--repo", str(small_repo.path))
+
+    assert main([*command, "--base", head, "--head", head]) == 0
     output = capsys.readouterr().out
-    assert exit_code == 0
     assert "品質ゲート: 通す" in output
     assert "答えを決めるコードも記録も変わっていない" in output
 
+    assert main([*command, "--base", base, "--head", head]) == 1
+    output = capsys.readouterr().out
+    assert "品質ゲート: 止める" in output
+    assert "段階 1 と 2 を測っていない" in output
+
 
 def test_無いコミットを照合すると案内を出して終了コード1を返す(
-    capsys: pytest.CaptureFixture[str],
+    small_repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["gate-check", "--base", "0" * 40, "--head", HEAD]) == 1
+    head = small_repo.commit({"docs/a.md": "文書\n"})
+
+    command = ("gate-check", "--repo", str(small_repo.path), "--base", "0" * 40, "--head", head)
+
+    assert main(command) == 1
     assert "git" in capsys.readouterr().err
 
 

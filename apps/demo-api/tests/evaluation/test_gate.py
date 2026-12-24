@@ -161,6 +161,17 @@ def test_3回に満たない段階を止める() -> None:
     assert "2 回しか測っていない" in _stops(before)
 
 
+def test_落ちたあとに回を足しても合格にせず_3回を超える段階を止める() -> None:
+    dropped = {"a0": Grade.FAIL}
+    regression = make_record(regression=regression_runs(dropped, dropped, {}, {}, {}))
+    after = make_record(after=full_runs(10, count=4))
+    before = make_record(before=full_runs(0, count=4))
+
+    assert "5 回測っている（3 回でなければ判定しない）" in _stops(regression)
+    assert "後: 4 回測っている（3 回でなければ判定しない）" in _stops(after)
+    assert "前: 4 回測っている（3 回でなければ判定しない）" in _stops(before)
+
+
 def test_正答率が悪化したら止める() -> None:
     record = make_record(after=full_runs(10, wrong_ids=[f"a{index}" for index in range(2, 10)]))
 

@@ -1,8 +1,10 @@
-"""品質ゲートのテストの組み立て。質問は自作で、記録は保存した実行の形から作る"""
+"""品質ゲートのテストの組み立て。質問は自作で、記録は保存した実行の形から、履歴は使い捨ての git リポジトリに作る"""
 
+import subprocess
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import cache
+from pathlib import Path
 
 from evaluation.agreement import Agreement
 from evaluation.cases import EvalCase
@@ -151,3 +153,33 @@ def make_record(
 def passing_record() -> GateRecord:
     """区間の計算が重いので、変えないテストどうしで使い回す"""
     return make_record()
+
+
+class Repo:
+    def __init__(self, path: Path):
+        self.path = path
+        if not path.exists():
+            path.mkdir()
+            self.git("init", "-q", "-b", "main")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+            cwd=self.path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def commit(self, files: Mapping[str, str | None]) -> str:
+        """None のファイルは消す"""
+        for name, content in files.items():
+            path = self.path / name
+            if content is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD")

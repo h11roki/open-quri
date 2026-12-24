@@ -122,6 +122,8 @@ def _find_side_problems(side: SideRecord, policy: GatePolicy) -> Iterator[str]:
     run_count = len(side.started_at)
     if run_count < REQUIRED_RUN_COUNT:
         yield f"{run_count} 回しか測っていない（{REQUIRED_RUN_COUNT} 回要る）"
+    if run_count > REQUIRED_RUN_COUNT:
+        yield f"{run_count} 回測っている（{REQUIRED_RUN_COUNT} 回でなければ判定しない）"
     if side.uncommitted_changes:
         yield "未コミットの変更がある実行なので、測ったコードを確かめられない"
     if side.cases_sha256 != policy.cases_sha256:
