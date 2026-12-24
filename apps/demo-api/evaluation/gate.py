@@ -63,7 +63,8 @@ class GateDecision:
 def record_regression(runs: Sequence[Run], *, fingerprint: str) -> RegressionRecord:
     """
     Raises:
-        GateError: 質問、コミット、モデル、索引、採点器などのどれかが違う実行が混ざっている
+        GateError: 質問、コミット、モデル、索引、採点器などのどれかが違う実行が混ざっている、
+            同じ実行が 2 回ある
     """
     sides = [SideRecord.from_runs([run]) for run in runs]
     if (
@@ -71,6 +72,8 @@ def record_regression(runs: Sequence[Run], *, fingerprint: str) -> RegressionRec
         or len({(side.git_commit, side.judge, _conditions(side)) for side in sides}) > 1
     ):
         raise GateError("退行ケースの実行に、条件の違うものが混ざっています")
+    if len({run.manifest.started_at for run in runs}) < len(runs):
+        raise GateError("退行ケースの同じ実行が 2 回渡されています")
     return RegressionRecord(
         fingerprint=fingerprint, side=SideRecord.from_runs(runs), cases=measure_regression(runs)
     )
@@ -188,7 +191,7 @@ def _format_dropped(case: RegressionCaseRecord) -> str:
 
 
 def _find_side_problems(side: SideRecord, policy: GatePolicy) -> Iterator[str]:
-    run_count = len(set(side.started_at))
+    run_count = len(side.started_at)
     if run_count < REQUIRED_RUN_COUNT:
         yield f"{run_count} 回しか測っていない（{REQUIRED_RUN_COUNT} 回要る）"
     if side.uncommitted_changes:

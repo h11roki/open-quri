@@ -68,6 +68,8 @@ class RegressionRecord(FrozenModel):
     def _ensure_same_run_count(self) -> Self:
         if not self.side.started_at:
             raise ValueError("退行ケースを 1 回も測っていません")
+        if len(set(self.side.started_at)) < len(self.side.started_at):
+            raise ValueError("退行ケースの同じ実行を、2 回以上数えています")
         if any(case.run_count != len(self.side.started_at) for case in self.cases):
             raise ValueError("退行ケースの回の数が、測った回数と違います")
         return self

@@ -171,10 +171,11 @@ uv run python -m evaluation agreement --run data/eval/runs/<実行 1> data/eval/
 
    ```bash
    uv run python -m evaluation gate --regression <実行 1> <実行 2> <実行 3> \
-     --before <前 1> <前 2> <前 3> --after <後 1> <後 2> <後 3> --agreement agreement.json
+     --before <前 1> <前 2> <前 3> --after <後 1> <後 2> <後 3> --agreement data/eval/agreement.json
    ```
 
-   「前」は、マージ先と同じコードで測った実行です。前の PR の「後」が残っていれば、それを使えます
+   「前」は、マージ先と同じコードで測った実行です。前の PR の「後」が残っていれば、それを使えます。
+   一致の記録は、コミットの対象にならない `data/eval/` に置きます。ほかに置くと、次の測定が未コミットの変更つきになります
 3. 書かれた `gate_record.json` をコミットする。このあとに答えを決めるコードを変えたら、測り直します
 
 終了コードは、止めるものが 1 つも無ければ 0、あれば 1 です。「注意」は止めません。記録に合否の欄はなく、読む側が
@@ -194,7 +195,7 @@ uv run python -m evaluation gate-check --base <マージ先のコミット> --he
 - 答えを決めるコードと物差し（この README と記録を除く `evaluation/`、ゲートのワークフロー）を、同じ PR で変えた
 - 退行ケースか調整用の件数を減らした。`floor_lines.json` か `acceptance_lines.json` の線を緩めた。この 3 つの
   ファイルのどれかを消したか、読めない値にした
-- 採点器の版がマージ先と違う。マージ先で確かめてある採点器の、人との一致の記録を外した
+- 採点器かその版が、マージ先と違う。マージ先で確かめてある採点器の、人との一致の記録を外した
 - main から戻された変更を、同じ記録のまま入れ直した
 
 依存（`uv.lock` など）の変更は、注意だけを出します。答えが変わりうるので、手で測ってください。

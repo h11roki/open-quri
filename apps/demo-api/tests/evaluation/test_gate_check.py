@@ -12,6 +12,7 @@ import pytest
 from evaluation.gate import Severity
 from evaluation.gate_check import GateCheckError, answer_fingerprint, check_change
 from evaluation.gate_record import GateRecord
+from evaluation.judge import identify_judge
 from evaluation.run_store import Grade
 from tests.evaluation.test_gate import (
     FLOOR,
@@ -316,6 +317,35 @@ def test_戻された変更は_通った記録があっても測り直さずに�
     assert "main から戻された変更" in stop
 
 
+def test_測り直して戻された変更も_測り直さずに入れ直せない(repo: Repo, base: str) -> None:
+    code = repo.commit({ENGINE: "top_k = 6\n"})
+    bad = _record(repo, before=base, after=code)
+    merged = repo.commit({RECORD: bad})
+    code = repo.commit({ENGINE: BASE_FILES[ENGINE]})
+    reverted = repo.commit({RECORD: _record(repo, before=merged, after=code)})
+    head = repo.commit({ENGINE: "top_k = 6\n", RECORD: bad})
+
+    assert any("main から戻された変更" in stop for stop in _stops(repo, reverted, head))
+
+
+@pytest.mark.parametrize("is_measured", [True, False], ids=["落ちた記録", "測っていないコード"])
+def test_赤のままマージされた状態へは_別の変更のあとでも戻せない(
+    is_measured: bool, repo: Repo, base: str
+) -> None:
+    code = repo.commit({ENGINE: "top_k = 1\n"})
+    red = {
+        ENGINE: "top_k = 1\n",
+        RECORD: _record(repo, before=base, after=code, record=_dropped_record())
+        if is_measured
+        else _record(repo, before=base, after=base) + "\n",
+    }
+    repo.commit(red)
+    code = repo.commit({ENGINE: "top_k = 7\n"})
+    merged = repo.commit({RECORD: _record(repo, before=base, after=code)})
+
+    assert _stops(repo, merged, repo.commit(red)) != []
+
+
 def test_下限を上げたあとも_同じ状態へ2回戻せる(repo: Repo, base: str) -> None:
     good = {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
     code = repo.commit({ENGINE: "top_k = 6\n"})
@@ -332,9 +362,19 @@ def test_前と違う採点器の版で測った記録を止める(repo: Repo, b
     code = repo.commit({ENGINE: "top_k = 6\n"})
     text = _record(repo, before=base, after=code).replace(JUDGE.prompt_sha256, "0" * 64)
 
-    (stop,) = _stops(repo, base, repo.commit({RECORD: text}))
+    stops = _stops(repo, base, repo.commit({RECORD: text}))
 
-    assert "採点器の版が、マージ先のものと違う" in stop
+    assert any("採点器の版が、マージ先のものと違う" in stop for stop in stops)
+
+
+def test_答えと一緒に採点器のモデルを替えた記録を止める(repo: Repo, base: str) -> None:
+    lenient = identify_judge(provider="bedrock", model_name="lenient")
+    text = _record(repo, before=base, after=repo.commit({ENGINE: "top_k = 6\n"}))
+    text = text.replace(JUDGE.model_name, lenient.model_name)
+
+    stops = _stops(repo, base, repo.commit({RECORD: text}))
+
+    assert ["採点器が、マージ先の記録のものと違う" in stop for stop in stops] == [True]
 
 
 def test_採点器を確かめたあとに_一致の記録を外すのを止める(repo: Repo, base: str) -> None:
@@ -426,7 +466,10 @@ def test_項目を足すだけの変更は通す(repo: Repo, base: str) -> None:
         }
     )
 
-    assert _stops(repo, base, head) == []
+    result = check_change(repo.path, base=base, head=head)
+
+    assert result.decision.is_passed
+    assert ["知らない項目" in one.message for one in result.decision.findings] == [True, True]
 
 
 def test_マージ先の一覧が壊れていても_直す変更は通す(repo: Repo) -> None:

@@ -218,11 +218,12 @@ def _find_outdated(record: GateRecord, before: _Snapshot) -> Iterator[str]:
         base_record = parse_gate_record(before.read(RECORD_PATH) or "")
     except GateRecordError:
         return
-    if (
-        base_record.full_set
-        and is_judge_confirmed(base_record.full_set.comparison)
-        and not is_judge_confirmed(comparison)
-    ):
+    if base_record.full_set is None:
+        return
+    is_answer_changed = record.full_set.after_fingerprint != before.fingerprint
+    if is_answer_changed and judge != base_record.full_set.comparison.after.judge:
+        yield "採点器が、マージ先の記録のものと違う。採点器の変更は、答えの変更と別の PR にする"
+    if is_judge_confirmed(base_record.full_set.comparison) and not is_judge_confirmed(comparison):
         yield (
             "採点器と人の一致の記録が無くなった。マージ先では確かめてあるので、"
             "--agreement を付けて記録を書き直す"
@@ -259,24 +260,30 @@ def _check_ruler_separated(before: _Snapshot, after: _Snapshot) -> list[Finding]
     ]
 
 
-def _check_guarded_files(before: _Snapshot, after: _Snapshot) -> list[Finding]:
-    messages = []
+def _check_guarded_files(before: _Snapshot, after: _Snapshot) -> Iterator[Finding]:
     for path, guarded in _GUARDED_FILES.items():
         if before.entries.get(path) == after.entries.get(path):
             continue
         base_values = _parse_values(before.read(path))
         head_values = _parse_values(after.read(path))
         if head_values is None:
-            messages.append(f"{path}: ファイルが無いか、JSON として読めない")
+            message = f"{path}: ファイルが無いか、JSON として読めない"
+            yield Finding(Severity.STOP, Stage.CHECK, message)
             continue
         can_compare = base_values is not None and guarded.is_valid(base_values)
         loosened = guarded.find_loosened(base_values, head_values) if can_compare else []
-        messages.extend(f"{path}: {message}" for message in loosened)
+        for message in loosened:
+            yield Finding(Severity.STOP, Stage.CHECK, f"{path}: {message}")
         if not loosened and not guarded.is_valid(head_values):
-            messages.append(
-                f"{path}: 値が正しくない。このままマージすると、以後の記録を判定できない"
+            message = f"{path}: 値が正しくない。このままマージすると、以後の記録を判定できない"
+            yield Finding(Severity.STOP, Stage.CHECK, message)
+        unknown = sorted(head_values.keys() - guarded.model.model_fields.keys())
+        if unknown:
+            message = (
+                f"{path}: マージ先のコードが知らない項目がある: {'、'.join(unknown)}。"
+                "読むコードも足していなければ、以後の記録を判定できない"
             )
-    return [Finding(Severity.STOP, Stage.CHECK, message) for message in messages]
+            yield Finding(Severity.CAUTION, Stage.CHECK, message)
 
 
 def _parse_values(text: str | None) -> dict[str, Any] | None:
@@ -310,7 +317,7 @@ class _PastState(Enum):
 def _find_past_state(before: _Snapshot, after: _Snapshot) -> _PastState | None:
     """記録とコードの組が、マージ先に前にあったか。ブランチの途中のコミットは数えない
 
-    その前と後の両方に同じ組があれば、入れたあとに戻された変更とみなす。通ったかは、そのときの線で
+    その前と後の両方に同じコードがあれば、入れたあとに戻された変更とみなす。通ったかは、そのときの線で
     判定する。今の線で判定すると、線を上げたあとに戻せなくなる。
     """
     commits = _git(
@@ -318,11 +325,12 @@ def _find_past_state(before: _Snapshot, after: _Snapshot) -> _PastState | None:
     ).split()
     snapshots = [_Snapshot(before.repo, commit) for commit in commits]
     states = [(one.entries.get(RECORD_PATH), one.fingerprint) for one in snapshots]
+    fingerprints = [one.fingerprint for one in snapshots]
     target = (after.entries.get(RECORD_PATH), after.fingerprint)
     if target not in states:
         return None
     latest = states.index(target)
-    if set(states[:latest]) & set(states[latest + 1 :]) - {target}:
+    if set(fingerprints[:latest]) & set(fingerprints[latest + 1 :]) - {after.fingerprint}:
         return _PastState.REVERTED
     has_passed = any(
         _passed_with_own_lines(snapshot)
@@ -335,7 +343,8 @@ def _find_past_state(before: _Snapshot, after: _Snapshot) -> _PastState | None:
 def _passed_with_own_lines(snapshot: _Snapshot) -> bool:
     try:
         record = parse_gate_record(snapshot.read(RECORD_PATH) or "")
-        return _decide_with_lines_of(snapshot, record).is_passed
+        is_measured = record.regression.fingerprint == snapshot.fingerprint
+        return is_measured and _decide_with_lines_of(snapshot, record).is_passed
     except (GateRecordError, ValidationError):
         return False
 

@@ -11,7 +11,15 @@ from evaluation.agreement import Agreement
 from evaluation.cases import EvalCase
 from evaluation.comparison import compare_runs
 from evaluation.estimates import Interval
-from evaluation.gate import Finding, GateDecision, Severity, decide_gate, measure_regression
+from evaluation.gate import (
+    Finding,
+    GateDecision,
+    GateError,
+    Severity,
+    decide_gate,
+    measure_regression,
+    record_regression,
+)
 from evaluation.gate_policy import GatePolicy
 from evaluation.gate_record import (
     FullSetRecord,
@@ -466,10 +474,14 @@ def test_未コミットの変更がある実行の記録を止める() -> None:
     assert "未コミットの変更がある実行" in _stops(make_record(regression=dirty))
 
 
-def test_同じ実行を並べても回数に数えない() -> None:
-    (one, *_) = regression_runs()
+def test_同じ実行を2回数えて_落ちた退行ケースを合格にできない() -> None:
+    dropped, also_dropped, passed = regression_runs({"a0": Grade.FAIL}, {"a0": Grade.FAIL}, {})
+    runs = [dropped, also_dropped, passed, passed, passed]
 
-    assert "1 回しか測っていない" in _stops(make_record(regression=[one, one, one]))
+    with pytest.raises(GateError, match="同じ実行"):
+        record_regression(runs, fingerprint="head")
+    with pytest.raises(ValueError, match="同じ実行"):
+        regression_record(runs)
 
 
 @pytest.mark.parametrize(
