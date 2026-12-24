@@ -2,7 +2,6 @@
 
 import json
 import os
-import sqlite3
 import zlib
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -17,7 +16,7 @@ from quri_chat_core.domain.value_objects.resolved_scope import ResolvedScope
 
 from src.config import AgentSettings
 from src.infrastructure.index_builder import build_index
-from src.infrastructure.index_db import EmbeddingModel, connect_index
+from src.infrastructure.index_db import EmbeddingModel, IndexConnection, connect_index
 from src.main import create_app
 
 FAKE_EMBEDDING_DIMENSIONS = 32
@@ -172,7 +171,7 @@ async def index_path(materials_dir: Path, tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-async def index_conn(index_path: Path) -> AsyncIterator[sqlite3.Connection]:
+async def index_conn(index_path: Path) -> AsyncIterator[IndexConnection]:
     conn = connect_index(index_path)
     yield conn
     conn.close()
@@ -213,7 +212,7 @@ def fake_engine() -> FakeChatEngine:
 def agent_app(
     agent_settings: AgentSettings,
     fake_engine: FakeChatEngine,
-    index_conn: sqlite3.Connection,
+    index_conn: IndexConnection,
 ) -> FastAPI:
     """テスト用 FastAPI アプリ（フェイクエンジン + テスト索引 DB）"""
     return create_app(agent_settings, chat_engine=fake_engine, index_conn=index_conn)

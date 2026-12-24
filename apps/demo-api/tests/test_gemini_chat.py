@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from src.config import AgentSettings
 from src.infrastructure.embeddings import GEMINI_EMBEDDING_MODEL
 from src.infrastructure.index_builder import build_index
-from src.infrastructure.index_db import connect_index
+from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import GeminiLlmProvider
 from src.main import create_app
 from tests.conftest import FakeEmbedder, parse_sse_events
@@ -83,9 +83,7 @@ class FakeGeminiApi(httpx.AsyncBaseTransport):
 
 
 @pytest.fixture
-async def gemini_index_conn(
-    materials_dir: Path, tmp_path: Path
-) -> AsyncIterator[sqlite3.Connection]:
+async def gemini_index_conn(materials_dir: Path, tmp_path: Path) -> AsyncIterator[IndexConnection]:
     path = tmp_path / "gemini-index.sqlite"
     await build_index(materials_dir, path, FakeEmbedder(GEMINI_EMBEDDING_MODEL))
     conn = connect_index(path)
@@ -95,7 +93,7 @@ async def gemini_index_conn(
 
 async def _post_chat(
     api: FakeGeminiApi,
-    index_conn: sqlite3.Connection,
+    index_conn: IndexConnection,
     tmp_path: Path,
     message: str,
     *,
@@ -127,7 +125,7 @@ async def _post_chat(
 class TestGeminiChat:
     @pytest.mark.parametrize("trace", [False, True], ids=["トレース無効", "トレース有効"])
     async def test_質問をGeminiで埋め込んで教材を検索し回答が返る(
-        self, gemini_index_conn: sqlite3.Connection, tmp_path: Path, trace: bool
+        self, gemini_index_conn: IndexConnection, tmp_path: Path, trace: bool
     ) -> None:
         api = FakeGeminiApi(
             [
@@ -187,7 +185,7 @@ class TestGeminiChat:
             assert not trace_file.exists()
 
     async def test_無料枠のレート制限に達すると応答を生成できなかったエラーになる(
-        self, gemini_index_conn: sqlite3.Connection, tmp_path: Path
+        self, gemini_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         api = FakeGeminiApi([_RATE_LIMITED])
 
@@ -199,7 +197,7 @@ class TestGeminiChat:
         assert events[-1] == {"type": "finish", "reason": "error"}
 
     async def test_質問の埋め込みがレート制限に達しても検索失敗をモデルに伝えて回答は返る(
-        self, gemini_index_conn: sqlite3.Connection, tmp_path: Path
+        self, gemini_index_conn: IndexConnection, tmp_path: Path
     ) -> None:
         api = FakeGeminiApi(
             [
