@@ -7,6 +7,14 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from uuid import UUID
 
+from evaluation.breakdown import (
+    CitedWithoutAnswer,
+    CorrectnessBreakdown,
+    QuestionOutcome,
+    break_down,
+    count_cited_without_answer,
+    question_outcomes,
+)
 from evaluation.estimates import Interval, bootstrap_mean
 from evaluation.metrics import CORRECTNESS_LABEL, Goal, Metric, RunScore, Unit, score_run
 from evaluation.run_store import Answered, Judge, Run, RunManifest
@@ -85,11 +93,38 @@ class SideSummary:
     no_text_after_last_search_count: int
     unsure_judgement_count: int
     failed_judgement_count: int
+    cited_without_answer: CitedWithoutAnswer
+
+
+@dataclass(frozen=True)
+class QuestionChange:
+    before: QuestionOutcome
+    after: QuestionOutcome
+
+    @property
+    def case_id(self) -> str:
+        return self.after.case_id
+
+
+@dataclass(frozen=True)
+class CorrectnessComparison:
+    """前後のすべての回で合否が決まった質問だけの、正答率の内訳と、合否が変わった質問
+
+    ungraded_case_ids は、採点できなかった回があって外した質問。
+    smallest_visible_difference は、比べられる質問が 1 件以下なら None。
+    """
+
+    before: CorrectnessBreakdown
+    after: CorrectnessBreakdown
+    worsened: tuple[QuestionChange, ...]
+    improved: tuple[QuestionChange, ...]
+    ungraded_case_ids: tuple[str, ...]
+    smallest_visible_difference: float | None
 
 
 @dataclass(frozen=True)
 class RunsComparison:
-    """quality は、採点していない実行どうしの比較では None"""
+    """quality と correctness は、採点していない実行どうしの比較では None"""
 
     question_count: int
     always_answered_question_count: int
@@ -98,6 +133,7 @@ class RunsComparison:
     after: SideSummary
     metrics: tuple[MetricComparison, ...]
     quality: Quality | None
+    correctness: CorrectnessComparison | None
 
 
 def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparison:
@@ -136,6 +172,7 @@ def compare_runs(*, before: Sequence[Run], after: Sequence[Run]) -> RunsComparis
         quality=_decide_quality(judgement.judge, metrics, required_question_count)
         if (judgement := before[0].judgement)
         else None,
+        correctness=_compare_correctness(before, after, metrics) if judgement else None,
     )
 
 
@@ -177,7 +214,40 @@ def _summarize(runs: Sequence[Run], scores: Sequence[RunScore]) -> SideSummary:
         ),
         unsure_judgement_count=sum(score.unsure_judgement_count for score in scores),
         failed_judgement_count=sum(score.failed_judgement_count for score in scores),
+        cited_without_answer=count_cited_without_answer(runs),
     )
+
+
+def _compare_correctness(
+    before: Sequence[Run], after: Sequence[Run], metrics: Sequence[MetricComparison]
+) -> CorrectnessComparison:
+    ungraded = frozenset(
+        outcome.case_id
+        for outcome in (*question_outcomes(before), *question_outcomes(after))
+        if outcome.ungraded_count
+    )
+    before_breakdown = break_down(before, exclude=ungraded)
+    after_breakdown = break_down(after, exclude=ungraded)
+    changes = [
+        QuestionChange(before=one, after=other)
+        for one, other in zip(before_breakdown.outcomes, after_breakdown.outcomes, strict=True)
+        if one.is_mostly_passed is not other.is_mostly_passed
+    ]
+    paired = _correctness_of(metrics).paired
+    return CorrectnessComparison(
+        before=before_breakdown,
+        after=after_breakdown,
+        worsened=tuple(change for change in changes if change.before.is_mostly_passed),
+        improved=tuple(change for change in changes if change.after.is_mostly_passed),
+        ungraded_case_ids=tuple(case.id for case in before[0].cases if case.id in ungraded),
+        smallest_visible_difference=paired.interval.half_width
+        if paired and paired.interval
+        else None,
+    )
+
+
+def _correctness_of(metrics: Sequence[MetricComparison]) -> MetricComparison:
+    return next(metric for metric in metrics if metric.label == CORRECTNESS_LABEL)
 
 
 def _compare_metric(
@@ -255,8 +325,7 @@ def _decide(
 def _decide_quality(
     judge: Judge, metrics: Sequence[MetricComparison], required_question_count: int
 ) -> Quality:
-    correctness = next(metric for metric in metrics if metric.label == CORRECTNESS_LABEL)
-    interval = _decidable_interval(correctness.paired, required_question_count)
+    interval = _decidable_interval(_correctness_of(metrics).paired, required_question_count)
     if interval is None:
         verdict = QualityVerdict.UNDECIDABLE
     elif interval.lower > -ACCEPTED_CORRECTNESS_DROP:

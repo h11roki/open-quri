@@ -368,3 +368,89 @@ def test_採点していない実行どうしの比較には品質の判定が�
 def test_採点器がそろわない実行を断る(after: Run) -> None:
     with pytest.raises(ComparisonError, match="採点"):
         compare_runs(before=[_judged_run(0, wrong_count=0, question_count=1)], after=[after])
+
+
+def _graded_run(position: int, grades: dict[str, Grade | Failed | None]) -> Run:
+    """質問ごとに正答の採点を決めた実行。Failed は回答の失敗、None は採点の失敗"""
+    return run(
+        [unanswerable(case_id) for case_id in grades],
+        [
+            result(case_id, grade if isinstance(grade, Failed) else answered())
+            for case_id, grade in grades.items()
+        ],
+        judgement=judgement(
+            {
+                case_id: (grade, Grade.PASS)
+                for case_id, grade in grades.items()
+                if not isinstance(grade, Failed)
+            }
+        ),
+        started_at=datetime(2026, 12, 22, tzinfo=UTC) + timedelta(hours=position),
+    )
+
+
+def _compare_grades(
+    before: dict[str, list[Grade | Failed | None]], after: dict[str, list[Grade | Failed | None]]
+) -> RunsComparison:
+    def runs(first: int, grades: dict[str, list[Grade | Failed | None]]) -> list[Run]:
+        return [
+            _graded_run(
+                first + position, {case_id: one[position] for case_id, one in grades.items()}
+            )
+            for position in range(3)
+        ]
+
+    return compare_runs(before=runs(0, before), after=runs(3, after))
+
+
+def test_半分を超える回で合格していた質問がそうでなくなれば悪化とし逆を直ったとする() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    correctness = _compare_grades(
+        {"悪化": [ok, ok, ng], "直った": [ng, ng, ok], "欠けた": [ok, ok, ok], "同じ": [ng] * 3},
+        {
+            "悪化": [ok, FAILED, ng],
+            "直った": [ok, ok, ng],
+            "欠けた": [ok, ng, ok],
+            "同じ": [ng] * 3,
+        },
+    ).correctness
+
+    assert correctness is not None
+    (worsened,) = correctness.worsened
+    assert worsened.case_id == "悪化"
+    assert (worsened.before.passed_count, worsened.after.passed_count) == (2, 1)
+    assert (worsened.before.unanswered_count, worsened.after.unanswered_count) == (0, 1)
+    assert [change.case_id for change in correctness.improved] == ["直った"]
+
+
+def test_内訳は正答率の行と同じ質問だけで数え外した質問のIDを残す() -> None:
+    ok, ng = Grade.PASS, Grade.FAIL
+    comparison = _compare_grades(
+        {"a": [ok, ng, ng], "前で採点失敗": [ok, ok, None], "後で採点失敗": [ok, ok, ok]},
+        {"a": [ok, ok, FAILED], "前で採点失敗": [ng, ng, ng], "後で採点失敗": [None, ng, ng]},
+    )
+
+    correctness = comparison.correctness
+    paired = _metric(comparison, "正答率").paired
+    assert correctness is not None
+    assert paired is not None
+    assert correctness.ungraded_case_ids == ("前で採点失敗", "後で採点失敗")
+    assert correctness.before.run_rates == paired.before_run_means
+    assert correctness.after.run_rates == paired.after_run_means
+    assert correctness.worsened == ()
+
+
+def test_見分けられる差の下限は正答率の差の区間の半分の幅とする() -> None:
+    comparison = _compare_wrong_counts(30, 10)
+
+    paired = _metric(comparison, "正答率").paired
+    assert paired is not None
+    assert paired.interval is not None
+    assert comparison.correctness is not None
+    assert comparison.correctness.smallest_visible_difference == pytest.approx(
+        (paired.interval.upper - paired.interval.lower) / 2
+    )
+
+
+def test_採点していない比較には正答率の内訳が無い() -> None:
+    assert compare_runs(before=_before({"a": 1.0}), after=_after({"a": 1.0})).correctness is None

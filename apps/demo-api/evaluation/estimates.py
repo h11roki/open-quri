@@ -15,6 +15,10 @@ class Interval:
     lower: float
     upper: float
 
+    @property
+    def half_width(self) -> float:
+        return (self.upper - self.lower) / 2
+
 
 def bootstrap_mean(values: Sequence[float]) -> Interval:
     """質問を選び直して、質問ごとの値の平均の 95% 区間を出す。同じ入力には同じ区間を返す"""

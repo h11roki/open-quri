@@ -2,7 +2,7 @@
 
 import pytest
 
-from evaluation.estimates import bootstrap_mean, percentile_95
+from evaluation.estimates import Interval, bootstrap_mean, percentile_95
 
 
 def test_ブートストラップの区間は平均を挟み同じ入力なら同じになる() -> None:
@@ -18,3 +18,7 @@ def test_ブートストラップの区間は平均を挟み同じ入力なら�
 def test_95パーセンタイルは最近順位法で測った値のどれかを返す() -> None:
     assert percentile_95([float(value) for value in range(20, 0, -1)]) == 19.0
     assert percentile_95([4.0]) == 4.0
+
+
+def test_区間の半分の幅を出す() -> None:
+    assert Interval(lower=-0.1, upper=0.3).half_width == pytest.approx(0.2)
