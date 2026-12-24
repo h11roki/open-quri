@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 from datetime import UTC, datetime
+from os.path import normpath
 from uuid import UUID
 
 from py_models import (
@@ -85,12 +86,11 @@ class CatalogQueryService:
         return await asyncio.to_thread(self._get_material_sync, material_id)
 
     async def is_visible_file(self, file_name: str) -> bool:
-        row = await asyncio.to_thread(
-            self._conn.execute_one,
-            "SELECT 1 FROM materials WHERE file_name = ? AND visible = 1",
-            (file_name,),
+        rows = await asyncio.to_thread(
+            self._conn.execute, "SELECT file_name FROM materials WHERE visible = 1"
         )
-        return row is not None
+        requested = normpath(file_name)
+        return any(normpath(row["file_name"]) == requested for row in rows)
 
     async def resolve_scope(self, scope: Scope | None) -> ResolvedScope | None:
         """スコープ slug を人間が読める名前に解決する。

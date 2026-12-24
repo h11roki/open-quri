@@ -12,11 +12,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from src.config import AgentSettings
+from src.infrastructure.catalog_query_service import CatalogQueryService
 from src.infrastructure.embeddings import BEDROCK_EMBEDDING_MODEL
 from src.infrastructure.index_builder import build_index
 from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import BedrockLlmProvider
 from src.main import create_app
+from src.presentation.material_files import MaterialFiles
 from tests.conftest import HIDDEN_TEXT, FakeEmbedder, parse_sse_events
 from tests.fake_bedrock_api import FakeBedrockApi, model_turn
 
@@ -163,6 +165,38 @@ class TestScreen:
             assert (await screen.client.get(path)).status_code == 404
         for name in (hidden["file_name"], "nothing.txt"):
             assert (await screen.client.get(f"/static/materials/{name}")).status_code == 404
+
+    @pytest.mark.parametrize("file_name", ["./nn.txt", "part//nn.txt"])
+    async def test_索引の名前の書き方によらず公開の教材のファイルが届く(
+        self, materials_dir: Path, tmp_path: Path, file_name: str
+    ) -> None:
+        (materials_dir / "part").mkdir()
+        (materials_dir / "part/nn.txt").write_text("分冊の本文。", encoding="utf-8")
+        manifest = materials_dir / "manifest.json"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").replace('"nn.txt"', f'"{file_name}"'),
+            encoding="utf-8",
+        )
+        path = tmp_path / "renamed-index.sqlite"
+        await build_index(materials_dir, path, FakeEmbedder(BEDROCK_EMBEDDING_MODEL))
+        conn = connect_index(path)
+        app = FastAPI()
+        app.mount(
+            "/",
+            MaterialFiles(
+                directory=materials_dir,
+                catalog=CatalogQueryService(conn, public_base_url="http://localhost"),
+            ),
+        )
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost"
+        ) as client:
+            file = await client.get(f"/{file_name}")
+        conn.close()
+
+        assert file.status_code == 200
+        assert file.text == (materials_dir / file_name).read_text(encoding="utf-8")
 
     async def test_検索の結果は公開の教材だけになり_無ければそう伝える(
         self, screen: _Screen, index: IndexConnection
