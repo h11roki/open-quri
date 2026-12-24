@@ -10,6 +10,8 @@ DEFAULT_USAGE_LIMITS = UsageLimits(
     request_limit=10,
     # 検索 tool 最大5回を許可する。回答根拠の申告は出力ツールなので、この回数に入らない。
     tool_calls_limit=5,
+    total_tokens_limit=250_000,
+    per_request_input_tokens_limit=50_000,
 )
 
 

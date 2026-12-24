@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -307,6 +308,7 @@ class PydanticAIChatEngine:
         model: Model,
         tool_factories: Sequence[RetrievalToolFactory] = (),
         usage_limits: UsageLimits | None = None,
+        answer_time_limit_s: float | None = None,
         figures_enabled: bool = False,
         extra_tools: Sequence[Callable[..., Awaitable[str] | str]] = (),
         visible_tool_names: Collection[str] = (),
@@ -317,6 +319,8 @@ class PydanticAIChatEngine:
     ):
         """
         Args:
+            answer_time_limit_s: 1 回の質問に答え終えるまでの秒数の上限。超えたら
+                UsageLimitExceeded を上げる。None なら上限なし
             extra_tools: 検索以外に AI に渡すツール（デスクトップ版のスライドのツールなど）。スコープに依存しない
             visible_tool_names: 検索のツールに加えて、画面にツールの動きを出すツールの名前
             extra_instructions: 基本の指示の後に足す指示（ツールの使い方など）
@@ -336,6 +340,7 @@ class PydanticAIChatEngine:
         self._extra_instructions = extra_instructions
         self._capabilities = tuple(capabilities)
         self._trace_sink = trace_sink
+        self._answer_time_limit_s = answer_time_limit_s
         self._run_limits = usage_limits or DEFAULT_USAGE_LIMITS
         if figures_enabled or figure_kinds_enabled:
             load_limits = FigureLoadLimits(self._run_limits)
@@ -360,6 +365,9 @@ class PydanticAIChatEngine:
         Yields:
             ChatEngineEvent を逐次yield（reasoning/tool/text/source-document）。
             最後に TokenUsage を1回だけ yield する
+
+        Raises:
+            UsageLimitExceeded: usage_limits か answer_time_limit_s を超えた
         """
         logger.info("AnswerAgent 起動: model=%s", self._model.model_name)
         started_at = datetime.now(UTC)
@@ -517,6 +525,15 @@ class PydanticAIChatEngine:
         preparing_figure = False
         try:
             while not run_task.done() or not event_queue.empty():
+                # 上限を agent.run の側で掛けると、取り消しに応じない読み取りを待ってしまう
+                if (
+                    self._answer_time_limit_s is not None
+                    and not run_task.done()
+                    and time.monotonic() - started >= self._answer_time_limit_s
+                ):
+                    raise UsageLimitExceeded(
+                        f"The answer took longer than the limit of {self._answer_time_limit_s} seconds"
+                    )
                 try:
                     ev = await asyncio.wait_for(event_queue.get(), timeout=0.05)
                 except TimeoutError:

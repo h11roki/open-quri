@@ -35,6 +35,8 @@ from src.presentation.rest.threads import router as threads_router
 from src.presentation.rest.users import router as users_router
 from src.presentation.streaming.chat import router as chat_router
 
+ANSWER_TIME_LIMIT_S = 60.0
+
 _EXAMPLE_MODEL_NAMES: dict[LlmProviderName, str] = {
     "openai": "gpt-5.6-luna",
     "gemini": "gemini-3.5-flash-lite（Gemini API の無料枠で使える）",
@@ -145,6 +147,7 @@ def create_app(
         chat_engine = PydanticAIChatEngine(
             model=model,
             tool_factories=[keyword_factory, vector_factory],
+            answer_time_limit_s=ANSWER_TIME_LIMIT_S,
             usage_limits=DEFAULT_USAGE_LIMITS,
             capabilities=[
                 SearchQuestionFirst(tool_name="vector_search"),
