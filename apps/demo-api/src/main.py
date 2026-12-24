@@ -8,7 +8,6 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from quri_chat_core.application.chat_engine import ChatEngine
 from quri_chat_core.infrastructure.agent_factory import DEFAULT_USAGE_LIMITS
 from quri_chat_core.retriever import build_retrieval_tool_factory
@@ -27,6 +26,7 @@ from src.infrastructure.retrieval.sqlite_retriever import (
     SqliteVectorRetriever,
 )
 from src.infrastructure.trace_log import IndexVersion, TraceLog
+from src.presentation.material_files import MaterialFiles
 from src.presentation.rest.courses import router as courses_router
 from src.presentation.rest.health import router as health_router
 from src.presentation.rest.messages import router as messages_router
@@ -197,7 +197,7 @@ def create_app(
     if materials_path.exists():
         app.mount(
             "/static/materials",
-            StaticFiles(directory=str(materials_path)),
+            MaterialFiles(directory=materials_path, catalog=catalog_service),
             name="materials",
         )
 

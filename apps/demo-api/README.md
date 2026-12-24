@@ -147,9 +147,9 @@ VITE_API_BASE_URL=http://localhost:8001 pnpm dev   # http://localhost:5173
 - **認証なしの単一ユーザー**: ローカル demo-api モードは Auth0 を使いません。`PUT /v1/users/me` は
   冪等な no-op で、固定の `external_id`（`00000000-0000-0000-0000-000000000001`）を含む 200 を返します。
   ユーザー設定（表示言語など）は `chat.sqlite` に単一ユーザー分だけ保存されます。
-- **教材ファイルの配信**: 教材本文は `MATERIALS_DIR` から `GET /static/materials/<file>` で配信されます。
-  検索対象に索引化できるのは `.txt` / `.md` のみですが、ビューア表示用のファイルとしては
-  `manifest.json` の `file` に置いた任意形式が静的配信されます。
+- **教材ファイルの配信**: 索引にある公開の教材（`visible` が `true`）のファイルだけが、`MATERIALS_DIR`
+  から `GET /static/materials/<file>` で配信されます。配信は形式を問いませんが、`build_index.py` で
+  索引に入れられるのは `.txt` / `.md` のみです。
 - **未提供の機能**: 以下は open-quri では提供しておらず、該当 API はスタブ応答または未実装になります。
   いずれも画面は壊れず（サイレント劣化）、それ以外の受講者向け機能は通しで動作します。
   - 理解度チェック（クイズ）… スタブ応答（`422` / 空）
@@ -207,7 +207,7 @@ uv run uvicorn "src.main:create_app" --factory --reload --host 127.0.0.1 --port 
 - 索引は読み取り専用です。起動時に「教材索引のスキーマバージョンが一致しません」と出た
   場合は、この demo-api のバージョンに合う `index.sqlite` を配布元から取得し直してください。
 - 教材ビューアでファイルが 404 になる場合は、`MATERIALS_DIR` 内のファイル名が索引の
-  `materials.file_name` と一致しているか確認してください。
+  `materials.file_name` と一致しているか、公開の教材かを確認してください。
 - `apps/demo-api/data/` は `.gitignore` 済みです。配布された `index.sqlite` や教材ファイルを置いても
   コミットされません。
 
@@ -248,8 +248,11 @@ data/materials/
 ```
 
 - `file` は教材ディレクトリからの相対パス
-- `visible: false` の教材は検索（LLM への文脈提供）には使われますが、
-  受講者への出典表示には出ません（matsuolab/quri と同じ可視性セマンティクス）
+- `visible: false` の教材は検索（LLM への文脈提供）には使われますが、画面には出ません。回答は
+  この教材も読んで書かれるので、見せてはいけない教材は索引に入れないでください
+  （[ADR 0012](../../docs/adr/0012-visible-materials.md)）
+- 保存済みの会話は、保存したときの `visible` のまま残ります。`visible` を変えたら、索引と一緒に
+  `chat.sqlite` も作り直してください
 - `google_drive_file_id`（任意）を付けると、その教材の閲覧画面に「Colab で開く」導線が出ます
   （`https://colab.research.google.com/drive/{id}` を新規タブで開く）
 
@@ -459,5 +462,6 @@ scripts/check_settings.py      # pnpm dev の事前チェック（サーバと�
 
 - keyword: トークン OR マッチ + ヒット数降順（ILIKE 互換の LIKE 検索）
 - vector: コサイン類似度の総当たり、チャンク一致をブロック全文に展開（Small-to-Big）
-- visible は検索層でフィルタしない（出典表示の境界はエンジン側）
+- visible は検索層でフィルタしない（検索の結果と出典はエンジンが、教材とそのファイルは
+  教材索引を読む側が、公開の教材に絞る）
 - scope ヒット 0 件でも scope なしへのフォールバック検索はしない
