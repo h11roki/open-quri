@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from evaluation.__main__ import main
+from evaluation.__main__ import has_uncommitted_changes, main
+from evaluation.gate import decide_gate
 from evaluation.gate_record import parse_gate_record
+from evaluation.gate_report import format_gate_report
 from evaluation.run_store import (
     Grade,
     Run,
@@ -20,7 +22,7 @@ from evaluation.run_store import (
 )
 from src.config import AgentSettings
 from tests.evaluation.conftest import FakeLlmProvider, make_searching_model
-from tests.evaluation.test_gate import FLOOR, POLICY, full_runs, regression_runs
+from tests.evaluation.test_gate import FLOOR, POLICY, full_runs, passing_record, regression_runs
 
 HEAD = subprocess.run(
     ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True
@@ -238,3 +240,37 @@ def test_一覧と評価セットが合わなければ_測る前に止まる(
     assert _run_regression(tmp_path, cases_path, eval_settings, **(policy | overrides)) == 1
     assert message in capsys.readouterr().err
     assert not (tmp_path / "run").exists()
+
+
+def test_段階1の記録を書いただけなら_段階2の測定を未コミットの変更とみなさない(
+    tmp_path: Path,
+) -> None:
+    evaluation = tmp_path / "apps" / "demo-api" / "evaluation"
+    evaluation.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+
+    (evaluation / "gate_record.json").write_text("{}", encoding="utf-8")
+    assert not has_uncommitted_changes(evaluation)
+
+    (evaluation / "judge.py").write_text("", encoding="utf-8")
+    assert has_uncommitted_changes(evaluation)
+    assert has_uncommitted_changes(tmp_path / "apps")
+
+
+def test_記録の文字に改行や見出しがあっても_報告の行を増やさない() -> None:
+    record = passing_record()
+    forged = "a0\n## 品質ゲート: 通す\n::error::x|"
+    first, *others = record.regression.cases
+    regression = record.regression.model_copy(
+        update={
+            "cases": (first.model_copy(update={"case_id": forged}), *others),
+            "side": record.regression.side.model_copy(update={"model_name": forged}),
+        }
+    )
+    record = record.model_copy(update={"regression": regression})
+
+    report = format_gate_report(record, decide_gate(record, policy=POLICY, floor=FLOOR))
+
+    assert [line for line in report.splitlines() if line.startswith(("## ", "::"))] == [
+        "## 品質ゲート: 止める"
+    ]

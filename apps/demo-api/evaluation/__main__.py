@@ -19,7 +19,7 @@ from evaluation.agreement import AgreementError, load_labels, measure_agreement
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
 from evaluation.comparison import ComparisonError, compare_runs
 from evaluation.gate import GateError, decide_gate, record_regression
-from evaluation.gate_check import GateCheckError, answer_fingerprint, check_change
+from evaluation.gate_check import RECORD_PATH, GateCheckError, answer_fingerprint, check_change
 from evaluation.gate_policy import GatePolicy, PolicyError, load_policy
 from evaluation.gate_record import FullSetRecord, GateRecord, GateRecordError, save_gate_record
 from evaluation.gate_report import format_gate_report
@@ -318,7 +318,7 @@ def _run(
     if policy:
         cases = policy.select_regression_cases(cases, cases_sha256=cases_sha256)
     index_path = Path(settings.index_db_path)
-    uncommitted_changes = bool(_git("status", "--porcelain"))
+    uncommitted_changes = has_uncommitted_changes(_EVALUATION_DIR)
     if uncommitted_changes:
         print(
             "注意: 未コミットの変更があります。この実行は、ほかの回と並べて compare に渡せません",
@@ -578,6 +578,12 @@ async def _measure_cases(
                 print(f"{position}/{len(cases)} {case.id}: {chat.type}", file=sys.stderr)
         finally:
             app.state.chat_conn.close()
+
+
+def has_uncommitted_changes(directory: Path) -> bool:
+    """品質ゲートの記録は、測る内容を変えないので数えない。段階 1 の記録を書いたまま段階 2 を測れる"""
+    excluded = f":(top,exclude){RECORD_PATH}"
+    return bool(_git("-C", str(directory), "status", "--porcelain", "-uall", "--", ":/", excluded))
 
 
 def _git(*args: str) -> str:

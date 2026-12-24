@@ -380,6 +380,20 @@ def test_採点器が未確認でも_出典の下限では止める() -> None:
     assert "cited_without_answer_questions" in _stops(make_record(after=after, agreement=None))
 
 
+def test_単価の無いモデルでは_測り直しでなく単価を足すよう案内する() -> None:
+    model = {"model_name": "unknown"}
+    cases = [case for case in CASES if case.id in REGRESSION_IDS]
+    record = make_record(
+        regression=[make_run(cases, 100 + position, **model) for position in range(3)],
+        after=[make_run(CASES, 10 + position, **model) for position in range(3)],
+    )
+
+    stops = _stops(record)
+
+    assert "単価の表（prices.py）に無いモデル" in stops
+    assert "件数か回数が足りず" not in stops
+
+
 def test_違う採点器の一致の記録では_採点器を確かめたことにしない() -> None:
     other = AGREEMENT.model_copy(
         update={"judge": JUDGE.model_copy(update={"prompt_sha256": "other"})}

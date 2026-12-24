@@ -37,6 +37,7 @@ def format_gate_report(record: GateRecord | None, decision: GateDecision) -> str
 
 
 def _escape(message: str) -> str:
+    """記録の文字は PR の側が書ける。改行で見出しや CI への命令を作らせない"""
     return " ".join(message.split()).replace("|", "\\|")
 
 
@@ -46,8 +47,8 @@ def _format_regression(record: RegressionRecord) -> str:
         [
             "### 段階 1: 退行ケース",
             "",
-            f"モデル: {side.model_name}、埋め込み: {side.embedding_model}、"
-            f"コミット: {side.git_commit[:7]}、測った日: {side.started_at[0]:%Y-%m-%d}",
+            f"モデル: {_escape(side.model_name)}、埋め込み: {_escape(side.embedding_model)}、"
+            f"コミット: {_escape(side.git_commit[:7])}、測った日: {side.started_at[0]:%Y-%m-%d}",
             "",
             "| 質問 | 種類 | 合格 | 不合格 | 採点できなかった | 破ったルール |",
             "|---|---|---|---|---|---|",
@@ -59,7 +60,7 @@ def _format_regression(record: RegressionRecord) -> str:
 def _format_case(case: RegressionCaseRecord) -> str:
     rules = "、".join(f"{rule} ×{count}" for rule, count in case.broken_rules.items()) or "-"
     return (
-        f"| {case.case_id} | {case.kind} | {case.passed_count}/{case.run_count} "
+        f"| {_escape(case.case_id)} | {case.kind} | {case.passed_count}/{case.run_count} "
         f"| {case.failed_count} | {case.undecided_count} | {rules} |"
     )
 
@@ -70,8 +71,8 @@ def _format_full_set(record: FullSetRecord) -> str:
     lines = [
         "### 段階 2: 変更前との比較",
         "",
-        f"前: コミット {comparison.before.git_commit[:7]}、後: コミット "
-        f"{comparison.after.git_commit[:7]}",
+        f"前: コミット {_escape(comparison.before.git_commit[:7])}、後: コミット "
+        f"{_escape(comparison.after.git_commit[:7])}",
     ]
     if metric and metric.before_mean is not None and metric.after_mean is not None:
         lines.append(

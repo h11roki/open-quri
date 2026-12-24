@@ -278,7 +278,7 @@ def test_記録だけを差し替える変更も照合する(repo: Repo, base: s
     assert any("が落ちた" in stop for stop in _stops(repo, base, failed))
 
 
-def test_mainに前にあった状態へ戻す変更を_測り直さずに通して注意を出す(
+def test_mainで前に通った状態へ戻す変更を_測り直さずに通して注意を出す(
     repo: Repo, base: str
 ) -> None:
     code = repo.commit({ENGINE: "top_k = 1\n"})
@@ -288,7 +288,7 @@ def test_mainに前にあった状態へ戻す変更を_測り直さずに通し
     result = check_change(repo.path, base=merged, head=head)
 
     assert result.decision.is_passed
-    assert ["main に前にあった状態へ戻す" in one.message for one in result.decision.findings] == [
+    assert ["main で前に通った状態へ戻す" in one.message for one in result.decision.findings] == [
         True
     ]
 
@@ -314,6 +314,71 @@ def test_ブランチの途中にだけあった状態へは_測り直さずに�
     head = repo.commit({ENGINE: "top_k = 9\n", RECORD: passed_in_branch})
 
     assert any("変更前の測定" in stop for stop in _stops(repo, merged, head))
+
+
+def test_マージ先を取り込んでいない変更を_取り込むまで止める(repo: Repo) -> None:
+    repo.git("switch", "-q", "-c", "topic")
+    topic = repo.commit({"docs/a.md": "文書\n"})
+    repo.git("switch", "-q", "main")
+    raised = repo.commit({FLOOR_FILE: _json(FLOOR.model_dump_json(), answerable_pass_rate=0.65)})
+    repo.git("merge", "-q", "--no-ff", "topic", "-m", "merge")
+    merged = repo.git("rev-parse", "HEAD")
+
+    (stop,) = _stops(repo, raised, topic)
+
+    assert "マージ先の最新を取り込んでいない" in stop
+    assert _stops(repo, raised, merged) == []
+
+
+def test_赤のままマージされた状態へは_測り直さずに戻せない(repo: Repo, base: str) -> None:
+    code = repo.commit({ENGINE: "top_k = 1\n"})
+    failed = _record(repo, before=base, after=code, record=_dropped_record())
+    repo.commit({RECORD: failed})
+    reverted = repo.commit(
+        {ENGINE: BASE_FILES[ENGINE], RECORD: repo.git("show", f"{base}:{RECORD}")}
+    )
+    head = repo.commit({ENGINE: "top_k = 1\n", RECORD: failed})
+
+    assert any("が落ちた" in stop for stop in _stops(repo, reverted, head))
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        (FLOOR_FILE, _json(FLOOR.model_dump_json(), answerable_pass_rate=60)),
+        (
+            POLICY_FILE,
+            _json(POLICY.model_dump_json(), regression_case_ids=["a0", "a1", "n0", "a0"]),
+        ),
+    ],
+)
+def test_厳しくしても_読めなくなる値は止める(
+    path: str, content: str, repo: Repo, base: str
+) -> None:
+    (changed,) = _stops(repo, base, repo.commit({path: content}))
+    without = repo.commit({path: None})
+    (added,) = _stops(repo, without, repo.commit({path: content}))
+
+    assert "値が正しくない" in changed
+    assert "値が正しくない" in added
+
+
+def test_項目を足すだけの変更は通す(repo: Repo, base: str) -> None:
+    head = repo.commit(
+        {
+            FLOOR_FILE: _json(FLOOR.model_dump_json(), new_line=1),
+            POLICY_FILE: _json(POLICY.model_dump_json(), new_field=1),
+        }
+    )
+
+    assert _stops(repo, base, head) == []
+
+
+def test_マージ先の一覧が壊れていても_直す変更は通す(repo: Repo) -> None:
+    broken = repo.commit({POLICY_FILE: "{}", FLOOR_FILE: "{"})
+    head = repo.commit({POLICY_FILE: BASE_FILES[POLICY_FILE], FLOOR_FILE: BASE_FILES[FLOOR_FILE]})
+
+    assert _stops(repo, broken, head) == []
 
 
 def test_マージ先に一覧が無ければ_答えを変える変更を止める(repo: Repo) -> None:

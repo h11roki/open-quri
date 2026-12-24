@@ -283,11 +283,18 @@ def _check_floor(results: Sequence[LineResult]) -> Iterator[Finding]:
             Stage.FULL_SET,
             f"採点器が未確認なので、正答率の下限では止めない: {_format_lines(unconfirmed)}",
         )
+    is_price_missing = any(one.name == "mean_cost_usd" and one.measured is None for one in results)
+    if is_price_missing:
+        yield Finding(
+            Severity.STOP,
+            Stage.FULL_SET,
+            "費用の下限を判定できない。単価の表（prices.py）に無いモデルなら、先に単価を足す",
+        )
     for outcome, message in (
         (LineOutcome.MISSED, "絶対の下限を満たさない"),
         (LineOutcome.NOT_ENOUGH_DATA, "件数か回数が足りず、絶対の下限を判定できない"),
     ):
-        matched = [one for one in results if one.outcome is outcome]
+        matched = [one for one in results if one.outcome is outcome and one.measured is not None]
         if matched:
             yield Finding(Severity.STOP, Stage.FULL_SET, f"{message}: {_format_lines(matched)}")
 

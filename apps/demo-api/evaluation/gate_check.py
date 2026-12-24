@@ -12,7 +12,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from evaluation.gate import Finding, GateDecision, Severity, Stage, decide_gate
 from evaluation.gate_policy import GatePolicy, find_loosened_lines, find_loosened_policy
@@ -22,15 +22,34 @@ from evaluation.lines import AcceptanceLines
 _ANSWER_PATHS = ("packages/chat-core/src/", "apps/demo-api/src/")
 _UNMEASURED_PATH = "apps/demo-api/src/presentation/"
 _EVALUATION_PATH = "apps/demo-api/evaluation/"
-_RECORD_PATH = f"{_EVALUATION_PATH}gate_record.json"
+RECORD_PATH = f"{_EVALUATION_PATH}gate_record.json"
 _POLICY_PATH = f"{_EVALUATION_PATH}gate_policy.json"
 _FLOOR_PATH = f"{_EVALUATION_PATH}floor_lines.json"
 _RULER_PATHS = (_EVALUATION_PATH, ".github/workflows/quality-gate.yml")
-_NOT_RULER_PATHS = frozenset({_RECORD_PATH, f"{_EVALUATION_PATH}README.md"})
-_LOOSENING_CHECKS: Mapping[str, Callable[[Mapping[str, Any], Mapping[str, Any]], list[str]]] = {
-    _POLICY_PATH: find_loosened_policy,
-    _FLOOR_PATH: find_loosened_lines,
-    f"{_EVALUATION_PATH}acceptance_lines.json": find_loosened_lines,
+_NOT_RULER_PATHS = frozenset({RECORD_PATH, f"{_EVALUATION_PATH}README.md"})
+
+
+@dataclass(frozen=True)
+class _GuardedFile:
+    """緩める変更と、読めなくなる変更を止めるファイル"""
+
+    model: type[BaseModel]
+    find_loosened: Callable[[Mapping[str, Any], Mapping[str, Any]], list[str]]
+
+    def is_valid(self, values: Mapping[str, Any]) -> bool:
+        """知らない項目は見ない。項目を足す変更を、足す前のコードで止めないため"""
+        known = {name: values[name] for name in self.model.model_fields if name in values}
+        try:
+            self.model.model_validate(known)
+        except ValidationError:
+            return False
+        return True
+
+
+_GUARDED_FILES = {
+    _POLICY_PATH: _GuardedFile(GatePolicy, find_loosened_policy),
+    _FLOOR_PATH: _GuardedFile(AcceptanceLines, find_loosened_lines),
+    f"{_EVALUATION_PATH}acceptance_lines.json": _GuardedFile(AcceptanceLines, find_loosened_lines),
 }
 
 
@@ -103,20 +122,24 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
         GateCheckError: コミットが無い、git を実行できない
     """
     before, after = _Snapshot(repo, base), _Snapshot(repo, head)
+    if _git(repo, "rev-list", "--max-count=1", base, f"^{head}"):
+        return _stopped(
+            "マージ先の最新を取り込んでいない。マージ後のコードを、測ったものと比べられない"
+        )
     is_answer_changed = before.fingerprint != after.fingerprint
     findings = [
         *(_check_ruler_separated(before, after) if is_answer_changed else ()),
-        *_check_not_loosened(before, after),
+        *_check_guarded_files(before, after),
     ]
-    is_record_changed = before.entries.get(_RECORD_PATH) != after.entries.get(_RECORD_PATH)
+    is_record_changed = before.entries.get(RECORD_PATH) != after.entries.get(RECORD_PATH)
     if not is_answer_changed and not is_record_changed:
         return CheckedChange(record=None, decision=GateDecision(findings=tuple(findings)))
-    if _was_on_base(before, after):
+    if _passed_on_base(before, after):
         findings.append(
             Finding(
                 Severity.CAUTION,
                 Stage.CHECK,
-                "main に前にあった状態へ戻す変更なので、測り直しを求めない",
+                "main で前に通った状態へ戻す変更なので、測り直しを求めない",
             )
         )
         return CheckedChange(record=None, decision=GateDecision(findings=tuple(findings)))
@@ -131,7 +154,7 @@ def check_change(repo: Path, *, base: str, head: str) -> CheckedChange:
 
 
 def _check_record(before: _Snapshot, after: _Snapshot) -> CheckedChange:
-    text = after.read(_RECORD_PATH)
+    text = after.read(RECORD_PATH)
     if text is None:
         return _stopped("ゲートの記録（gate_record.json）が無い。段階 1 と 2 を測っていない")
     try:
@@ -145,11 +168,9 @@ def _check_record(before: _Snapshot, after: _Snapshot) -> CheckedChange:
             f"この変更の指紋 {after.fingerprint[:12]}"
         )
     try:
-        policy = GatePolicy.model_validate_json(before.read(_POLICY_PATH) or "")
-        floor = AcceptanceLines.model_validate_json(before.read(_FLOOR_PATH) or "")
+        decision = _decide_with_lines_of(before, record)
     except ValidationError as e:
         return _stopped(f"マージ先の gate_policy.json か floor_lines.json を読めない: {e}")
-    decision = decide_gate(record, policy=policy, floor=floor)
     if record.full_set and record.full_set.before_fingerprint != before.fingerprint:
         stale = Finding(
             Severity.STOP,
@@ -160,6 +181,14 @@ def _check_record(before: _Snapshot, after: _Snapshot) -> CheckedChange:
             findings=(stale, *decision.findings), floor_results=decision.floor_results
         )
     return CheckedChange(record=record, decision=decision)
+
+
+def _decide_with_lines_of(snapshot: _Snapshot, record: GateRecord) -> GateDecision:
+    return decide_gate(
+        record,
+        policy=GatePolicy.model_validate_json(snapshot.read(_POLICY_PATH) or ""),
+        floor=AcceptanceLines.model_validate_json(snapshot.read(_FLOOR_PATH) or ""),
+    )
 
 
 def _stopped(message: str) -> CheckedChange:
@@ -184,23 +213,24 @@ def _check_ruler_separated(before: _Snapshot, after: _Snapshot) -> list[Finding]
     ]
 
 
-def _check_not_loosened(before: _Snapshot, after: _Snapshot) -> list[Finding]:
-    findings = []
-    for path, find_loosened in _LOOSENING_CHECKS.items():
-        base_text = before.read(path)
-        if base_text is None or before.entries[path] == after.entries.get(path):
+def _check_guarded_files(before: _Snapshot, after: _Snapshot) -> list[Finding]:
+    messages = []
+    for path, guarded in _GUARDED_FILES.items():
+        if before.entries.get(path) == after.entries.get(path):
             continue
-        base_values = json.loads(base_text)
+        base_values = _parse_values(before.read(path))
         head_values = _parse_values(after.read(path))
-        loosened = (
-            ["ファイルが無いか、JSON として読めない"]
-            if head_values is None
-            else find_loosened(base_values, head_values)
-        )
-        findings.extend(
-            Finding(Severity.STOP, Stage.CHECK, f"{path}: {message}") for message in loosened
-        )
-    return findings
+        if head_values is None:
+            messages.append(f"{path}: ファイルが無いか、JSON として読めない")
+            continue
+        can_compare = base_values is not None and guarded.is_valid(base_values)
+        loosened = guarded.find_loosened(base_values, head_values) if can_compare else []
+        messages.extend(f"{path}: {message}" for message in loosened)
+        if not loosened and not guarded.is_valid(head_values):
+            messages.append(
+                f"{path}: 値が正しくない。このままマージすると、以後の記録を判定できない"
+            )
+    return [Finding(Severity.STOP, Stage.CHECK, message) for message in messages]
 
 
 def _parse_values(text: str | None) -> dict[str, Any] | None:
@@ -211,18 +241,24 @@ def _parse_values(text: str | None) -> dict[str, Any] | None:
     return values if isinstance(values, dict) else None
 
 
-def _was_on_base(before: _Snapshot, after: _Snapshot) -> bool:
-    """記録とコードの組が、マージ先に前にあったか。ブランチの途中のコミットは数えない"""
-    record = after.entries.get(_RECORD_PATH)
-    if record is None:
-        return False
+def _passed_on_base(before: _Snapshot, after: _Snapshot) -> bool:
+    """記録とコードの組が、マージ先に前にあり、そのときの線で通っていたか
+
+    ブランチの途中のコミットは数えない。今の線で判定しないのは、線を上げたあとも戻せるようにするため。
+    """
+    entry = after.entries.get(RECORD_PATH)
     commits = _git(
-        before.repo, "rev-list", "--first-parent", before.commit, "--", f":/{_RECORD_PATH}"
+        before.repo, "rev-list", "--first-parent", before.commit, "--", f":/{RECORD_PATH}"
     ).split()
-    return any(
-        past.entries.get(_RECORD_PATH) == record and past.fingerprint == after.fingerprint
-        for past in (_Snapshot(before.repo, commit) for commit in commits)
-    )
+    for past in (_Snapshot(before.repo, commit) for commit in commits):
+        if past.entries.get(RECORD_PATH) != entry or past.fingerprint != after.fingerprint:
+            continue
+        try:
+            record = parse_gate_record(after.read(RECORD_PATH) or "")
+            return _decide_with_lines_of(past, record).is_passed
+        except (GateRecordError, ValidationError):
+            return False
+    return False
 
 
 def _git(repo: Path, *args: str) -> str:

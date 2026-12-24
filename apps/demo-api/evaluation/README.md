@@ -150,7 +150,10 @@ uv run python -m evaluation agreement --run data/eval/runs/<実行 1> data/eval/
 品質が下がる変更を、マージの前に止めます。線と理由は [ADR 0007](../../../docs/adr/0007-quality-gate.md) にあります。
 
 答えを決めるコード（`packages/chat-core/src` と `apps/demo-api/src`。`presentation` を除く）を変えた PR では、手元で
-測った記録 `gate_record.json` が要ります。CI は LLM を呼ばず、記録と変更を照合します。
+測った記録 `gate_record.json` が要ります。LLM を呼ばずに、記録と変更を `gate-check` で照合します。
+
+最初の記録、退行ケースの一覧（`gate_policy.json`）、下限（`floor_lines.json`）はまだありません。main を測ってから
+足します。CI からもまだ呼んでいません。
 
 ### 測って記録を書く
 
@@ -185,19 +188,22 @@ uv run python -m evaluation gate-check --base <マージ先のコミット> --he
 
 次のときに止めます。
 
+- マージ先の最新を取り込んでいない（`--head` が `--base` を含まない）
 - 答えを決めるコードが、記録で測ったものと違う。記録の「前」が、マージ先のコードと違う
 - 記録の数字が、退行ケースか段階 2 の線を満たさない
 - 答えを決めるコードと物差し（この README と記録を除く `evaluation/`、ゲートのワークフロー）を、同じ PR で変えた
-- 退行ケースか調整用の件数を減らした。`floor_lines.json` か `acceptance_lines.json` の線を緩めた
+- 退行ケースか調整用の件数を減らした。`floor_lines.json` か `acceptance_lines.json` の線を緩めた。どちらかの
+  ファイルが読めない値になった
 
-退行ケースの一覧と下限は、マージ先のものを使います。CI では照合のコードもマージ先のものを動かします。
+退行ケースの一覧と下限は、マージ先のものを使います。PR の側で書き換えても効かないよう、照合もマージ先の
+コードで動かします。
 
 ### 戻す
 
 マージのあとに main で測り、退行ケースが落ちた、絶対の下限を割った、正答率が悪化した、のどれかなら、原因を調べる前に
 戻します。
 
-1. `git revert` で、答えを決めるコードと `gate_record.json` を一緒に戻す PR を作る。main に前にあった状態と
+1. `git revert` で、答えを決めるコードと `gate_record.json` を一緒に戻す PR を作る。main で前に通った状態と
    ちょうど同じなら、測り直さずに通ります
 2. あとから入った変更があって同じ状態にならないときは、測り直して記録を書く
 
