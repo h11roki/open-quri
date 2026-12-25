@@ -165,28 +165,6 @@ class TestSqliteVectorRetriever:
 
         assert len(results) <= 2
 
-    async def test_類似度が下限以上のブロックだけを返す(self, index_conn: IndexConnection) -> None:
-        query = "ベイズの定理は事前確率と尤度から事後確率を計算する"
-        everything = await SqliteVectorRetriever(index_conn, FakeEmbedder()).search(query)
-        second = everything[1].score
-        assert second is not None
-        assert any(b.score is not None and b.score < second for b in everything), (
-            "前提: 2 位より類似度の低いブロックがあること"
-        )
-
-        results = await SqliteVectorRetriever(
-            index_conn, FakeEmbedder(), min_similarity=second
-        ).search(query)
-
-        assert results == [b for b in everything if b.score is not None and b.score >= second]
-
-    async def test_どのブロックも下限に届かなければ空リストを返す(
-        self, index_conn: IndexConnection
-    ) -> None:
-        retriever = SqliteVectorRetriever(index_conn, FakeEmbedder(), min_similarity=1.01)
-
-        assert await retriever.search("パーセプトロン") == []
-
 
 class TestConnectIndex:
     def test_索引ファイルが存在しない場合は作り方を案内するエラーになる(

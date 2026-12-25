@@ -20,11 +20,9 @@ from src.infrastructure.index_builder import build_index
 from src.infrastructure.index_db import IndexConnection, connect_index
 from src.infrastructure.llm_provider import GeminiLlmProvider
 from src.main import create_app
-from tests.conftest import NN_TEXT, FakeEmbedder, parse_sse_events
+from tests.conftest import FakeEmbedder, parse_sse_events
 from tests.fake_gemini_api import MODEL_NAME, RATE_LIMITED, FakeGeminiApi
 
-# フェイク埋め込みは同じ文字の並びで類似度を決める。短い質問では、本物の埋め込みの下限に届かない
-_QUESTION = NN_TEXT[:60]
 _REQUEST_TOKEN = "550e8400-e29b-41d4-a716-446655440000"
 
 
@@ -99,14 +97,16 @@ class TestGeminiChat:
             ]
         )
 
-        events = await _post_chat(api, gemini_index_conn, tmp_path, _QUESTION, trace=trace)
+        events = await _post_chat(
+            api, gemini_index_conn, tmp_path, "パーセプトロンとは？", trace=trace
+        )
 
         text = "".join(e["delta"] for e in events if e.get("type") == "text-delta")
         assert text == "パーセプトロンは最も単純なニューラルネットワークです。"
         assert events[-1] == {"type": "finish", "reason": "stop"}
         # 質問は検索クエリ用として Gemini で埋め込まれる
         assert [(r["content"]["parts"][0]["text"], r["taskType"]) for r in api.embed_requests] == [
-            (_QUESTION, "RETRIEVAL_QUERY"),
+            ("パーセプトロンとは？", "RETRIEVAL_QUERY"),
             ("勾配", "RETRIEVAL_QUERY"),
         ]
         # 先に検索した結果が 1 回目の生成のときに、Gemini が頼んだ検索の結果も 2 回目に渡る
@@ -127,7 +127,7 @@ class TestGeminiChat:
         trace_file = tmp_path / "traces.jsonl"
         if trace:
             record = json.loads(trace_file.read_text(encoding="utf-8"))
-            assert record["question"] == _QUESTION
+            assert record["question"] == "パーセプトロンとは？"
             assert record["versions"]["model"] == MODEL_NAME
             assert record["answer"] == text
             assert record["tool_calls"][0]["name"] == "vector_search"
@@ -140,18 +140,6 @@ class TestGeminiChat:
                 ).fetchone() == (1,)
         else:
             assert not trace_file.exists()
-
-    async def test_類似度の低い教材しか無い質問では見つからなかったとモデルに伝える(
-        self, gemini_index_conn: IndexConnection, tmp_path: Path
-    ) -> None:
-        api = FakeGeminiApi([_stream(_model_turn({"text": "教材には見つかりませんでした。"}))])
-
-        events = await _post_chat(api, gemini_index_conn, tmp_path, "パーセプトロンとは？")
-
-        assert events[-1] == {"type": "finish", "reason": "stop"}
-        contents = json.dumps(api.generate_requests[0]["contents"], ensure_ascii=False)
-        assert "（関連する教材が見つかりませんでした）" in contents
-        assert "block_id" not in contents
 
     async def test_無料枠のレート制限に達すると応答を生成できなかったエラーになる(
         self, gemini_index_conn: IndexConnection, tmp_path: Path

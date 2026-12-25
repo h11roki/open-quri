@@ -182,18 +182,10 @@ class SqliteVectorRetriever:
     （matsuolab/quri の S3VectorsMaterialSearchTool 互換、Small-to-Big 込み）
     """
 
-    def __init__(
-        self,
-        conn: IndexConnection,
-        embedder: Embedder,
-        *,
-        top_k: int = 5,
-        min_similarity: float | None = None,
-    ):
+    def __init__(self, conn: IndexConnection, embedder: Embedder, *, top_k: int = 5):
         self._conn = conn
         self._embedder = embedder
         self._top_k = top_k
-        self._min_similarity = min_similarity
 
     async def search(
         self,
@@ -247,5 +239,4 @@ class SqliteVectorRetriever:
         return [
             _row_to_block(row, retrieval_source="vector", score=score)
             for score, row in scored[: self._top_k]
-            if self._min_similarity is None or score >= self._min_similarity
         ]

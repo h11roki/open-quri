@@ -24,9 +24,6 @@ OPENAI_EMBEDDING_MODEL = EmbeddingModel(name="text-embedding-3-large", dimension
 GEMINI_EMBEDDING_MODEL = EmbeddingModel(name="gemini-embedding-001", dimensions=768)
 BEDROCK_EMBEDDING_MODEL = EmbeddingModel(name="amazon.titan-embed-text-v2:0", dimensions=1024)
 
-# 類似度の分布はモデルごとに違うので、値を使い回せない。測っていないモデルは載せない（ADR 0011）
-MIN_SIMILARITY = {GEMINI_EMBEDDING_MODEL: 0.68}
-
 
 class Embedder(Protocol):
     """テキストを埋め込みベクトルに変換するコンポーネントの Protocol"""

@@ -37,13 +37,13 @@ async def gemini_index_conn(materials_dir: Path, tmp_path: Path) -> AsyncIterato
     conn.close()
 
 
-async def _post_chat(
-    bedrock: FakeBedrockApi,
-    gemini: FakeGeminiApi,
-    index_conn: IndexConnection,
-    tmp_path: Path,
-    message: str,
-) -> list[dict]:
+async def test_質問をGeminiで埋め込んで検索しNovaが整形した回答を出典つきで返す(
+    gemini_index_conn: IndexConnection, tmp_path: Path
+) -> None:
+    (block,) = gemini_index_conn.execute("SELECT id FROM blocks WHERE content LIKE '確率論は%'")
+    basis = ("record_answer_basis", {"answer_type": "grounded", "used_block_ids": [block["id"]]})
+    bedrock = FakeBedrockApi([model_turn("<thinking>読む</thinking>\n", _ANSWER, tool=basis)])
+    gemini = FakeGeminiApi([])
     app = create_app(
         AgentSettings(
             llm_provider="bedrock",
@@ -53,30 +53,20 @@ async def _post_chat(
             chat_db_path=str(tmp_path / "chat.sqlite"),
             materials_dir=str(tmp_path / "materials"),
         ),
-        index_conn=index_conn,
+        index_conn=gemini_index_conn,
         llm_provider=CombinedLlmProvider(
             chat=BedrockLlmProvider(bedrock.create_client()),
             embedding=GeminiLlmProvider(gemini.create_client()),
         ),
     )
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as c:
         response = await c.post(
             "/v1/chat",
-            json={"message": message, "request_token": "550e8400-e29b-41d4-a716-446655440000"},
+            json={"message": PROB_TEXT, "request_token": "550e8400-e29b-41d4-a716-446655440000"},
         )
-    return parse_sse_events(response.text)
 
-
-async def test_質問をGeminiで埋め込んで検索しNovaが整形した回答を出典つきで返す(
-    gemini_index_conn: IndexConnection, tmp_path: Path
-) -> None:
-    (block,) = gemini_index_conn.execute("SELECT id FROM blocks WHERE content LIKE '確率論は%'")
-    basis = ("record_answer_basis", {"answer_type": "grounded", "used_block_ids": [block["id"]]})
-    bedrock = FakeBedrockApi([model_turn("<thinking>読む</thinking>\n", _ANSWER, tool=basis)])
-    gemini = FakeGeminiApi([])
-
-    events = await _post_chat(bedrock, gemini, gemini_index_conn, tmp_path, PROB_TEXT)
-
+    events = parse_sse_events(response.text)
     assert "".join(e["delta"] for e in events if e.get("type") == "text-delta") == _ANSWER
     assert [e["title"] for e in events if e.get("type") == "source-document"] == [
         "確率論講義ノート"
@@ -89,18 +79,3 @@ async def test_質問をGeminiで埋め込んで検索しNovaが整形した回�
     (converse_request,) = bedrock.converse_requests
     assert converse_request["inferenceConfig"]["temperature"] == 0
     assert "ベイズの定理" in json.dumps(converse_request["messages"][-1], ensure_ascii=False)
-
-
-async def test_回答がNovaでも埋め込みがGeminiなら類似度の低い教材をモデルに渡さない(
-    gemini_index_conn: IndexConnection, tmp_path: Path
-) -> None:
-    bedrock = FakeBedrockApi([model_turn("教材には見つかりませんでした。")])
-
-    events = await _post_chat(
-        bedrock, FakeGeminiApi([]), gemini_index_conn, tmp_path, "パーセプトロンとは？"
-    )
-
-    assert events[-1] == {"type": "finish", "reason": "stop"}
-    messages = json.dumps(bedrock.converse_requests[0]["messages"], ensure_ascii=False)
-    assert "（関連する教材が見つかりませんでした）" in messages
-    assert "block_id" not in messages
