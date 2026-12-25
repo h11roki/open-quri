@@ -24,10 +24,12 @@ from evaluation.run_store import (
 
 DIRECT_SEARCH_TOP_K = 5
 CORRECTNESS_LABEL = "正答率"
-# アプリの側の規則は使わず、ここで独立に決める。同じ規則で数えると、アプリが見落とした形がここでも見えない
+# モデルは Markdown に合わせて `_` を `\_` と書くことがある
 _INTERNAL_TEXT = re.compile(
-    r"record_answer_basis|answer_type|used_source_refs|used_block_ids|quri:source|block_id"
-    r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"(?<![A-Za-z0-9_])"
+    r"(?:record\\?_answer\\?_basis|answer\\?_type|used\\?_source\\?_refs|used\\?_block\\?_ids"
+    r"|block\\?_id|quri:source|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    r"(?![A-Za-z0-9_])"
 )
 
 

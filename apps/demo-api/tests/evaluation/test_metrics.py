@@ -189,7 +189,9 @@ def test_採点していない実行は正答率を出さない() -> None:
         pytest.param("定義です。\nanswer_type='grounded'", 1.0, id="申告の種類"),
         pytest.param("定義です。\nused_source_refs=['S1']", 1.0, id="申告の参照番号"),
         pytest.param("定義です。\nused_block_ids=[]", 1.0, id="申告のブロックID"),
+        pytest.param(r"定義です。record\_answer\_basis()", 1.0, id="Markdownの逃がし"),
         pytest.param("S1 と [1] と block は、式と製品名です。", 0.0, id="似た文字"),
+        pytest.param("for block_idx in num_block_ids: answer_types", 0.0, id="似た識別子"),
     ],
 )
 def test_内部の文字が本文に出た回答を数える(answer: str, expected: float) -> None:
