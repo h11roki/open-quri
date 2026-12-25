@@ -21,6 +21,7 @@ from src.infrastructure.chat_db import init_chat_db
 from src.infrastructure.index_db import IndexConnection, connect_index, ensure_index_embedding_model
 from src.infrastructure.llm_provider import LlmProvider, create_llm_provider
 from src.infrastructure.repositories.thread_repository import SqliteThreadRepository
+from src.infrastructure.retrieval.question_search import SearchQuestionFirst
 from src.infrastructure.retrieval.sqlite_retriever import (
     SqliteKeywordRetriever,
     SqliteVectorRetriever,
@@ -145,7 +146,10 @@ def create_app(
             model=model,
             tool_factories=[keyword_factory, vector_factory],
             usage_limits=DEFAULT_USAGE_LIMITS,
-            capabilities=llm_provider.create_chat_capabilities(),
+            capabilities=[
+                SearchQuestionFirst(tool_name="vector_search"),
+                *llm_provider.create_chat_capabilities(),
+            ],
             trace_sink=trace_log.receive if trace_log is not None else None,
         )
 
