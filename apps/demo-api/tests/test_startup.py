@@ -115,6 +115,7 @@ class TestValidateSettings:
     def test_BedrockではAPIキーがなくても例外なし(self) -> None:
         settings = AgentSettings(
             llm_provider="bedrock",
+            embedding_provider=None,
             openai_api_key="",
             gemini_api_key="",
             answer_agent_model_name="us.amazon.nova-lite-v1:0",
@@ -129,9 +130,60 @@ class TestValidateSettings:
             exc_info.value
         )
 
+    def test_埋め込みだけGeminiならGEMINI_API_KEYを求める設定の名前を示す(self) -> None:
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            embedding_provider="gemini",
+            gemini_api_key="",
+            answer_agent_model_name="us.amazon.nova-lite-v1:0",
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            validate_settings(settings)
+        assert "GEMINI_API_KEY" in str(exc_info.value)
+        assert "（EMBEDDING_PROVIDER=gemini）" in str(exc_info.value)
+
+    def test_回答と埋め込みで提供元が違えば両方のAPIキーを求める(self) -> None:
+        settings = AgentSettings(
+            llm_provider="openai",
+            embedding_provider="gemini",
+            openai_api_key="",
+            gemini_api_key="gemini-valid-key",
+            answer_agent_model_name="gpt-5.4",
+        )
+        with pytest.raises(RuntimeError, match="OPENAI_API_KEY.*LLM_PROVIDER=openai"):
+            validate_settings(settings)
+
+    def test_対応していないEMBEDDING_PROVIDERは設定の読み込みで拒否される(self) -> None:
+        with pytest.raises(ValidationError, match="'openai', 'gemini' or 'bedrock'"):
+            AgentSettings(embedding_provider="titan")  # type: ignore[arg-type]
+
     def test_対応していないLLM_PROVIDERは設定の読み込みで拒否される(self) -> None:
         with pytest.raises(ValidationError, match="llm_provider"):
             AgentSettings(llm_provider="anthropic")  # type: ignore[arg-type]
+
+
+class TestEffectiveEmbeddingProvider:
+    """埋め込みの提供元の決まり方"""
+
+    def test_EMBEDDING_PROVIDERがあればその提供元を使う(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+        monkeypatch.setenv("EMBEDDING_PROVIDER", "gemini")
+
+        assert AgentSettings(_env_file=None).effective_embedding_provider == "gemini"
+
+    def test_書かなければLLM_PROVIDERを差し替えた写しでも同じ提供元になる(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """評価の道具は、設定の写しで llm_provider だけを差し替えて採点のモデルを作る"""
+        monkeypatch.delenv("EMBEDDING_PROVIDER", raising=False)
+        settings = AgentSettings(_env_file=None, llm_provider="gemini")
+
+        copied = settings.model_copy(update={"llm_provider": "bedrock"})
+
+        assert settings.effective_embedding_provider == "gemini"
+        assert copied.effective_embedding_provider == "bedrock"
 
 
 class TestCreateAppStartupValidation:
@@ -290,3 +342,31 @@ class TestCreateAppEmbeddingModelCheck:
 
         assert exc_info.value.found == OPENAI_EMBEDDING_MODEL
         assert exc_info.value.expected == GEMINI_EMBEDDING_MODEL
+
+    @pytest.mark.usefixtures("isolated_aws")
+    async def test_Geminiの埋め込みで作った索引でもEMBEDDING_PROVIDERを指定すればBedrockで起動できる(
+        self,
+        materials_dir: Path,
+        tmp_path: Path,
+        connections: list[IndexConnection],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "fake")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake")
+        conn = await _connect_index_built_with(GEMINI_EMBEDDING_MODEL, materials_dir, tmp_path)
+        connections.append(conn)
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            embedding_provider=None,
+            gemini_api_key="gemini-fake-key",
+            answer_agent_model_name="us.amazon.nova-lite-v1:0",
+            chat_db_path=str(tmp_path / "chat.sqlite"),
+        )
+
+        with pytest.raises(IndexEmbeddingModelMismatchError):
+            create_app(settings, index_conn=conn)
+        app = create_app(
+            settings.model_copy(update={"embedding_provider": "gemini"}), index_conn=conn
+        )
+
+        assert app is not None

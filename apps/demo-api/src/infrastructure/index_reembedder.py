@@ -159,6 +159,6 @@ def _table_rows(
 def _partial_mismatch(partial_path: Path) -> ReembedError:
     return ReembedError(
         f"途中まで作ったファイルが、元の索引か埋め込みモデルと合いません: {partial_path}\n"
-        "前と同じ元の索引と LLM_PROVIDER で実行するか、最初から作り直すならこのファイルを"
+        "前と同じ元の索引と埋め込みモデルで実行するか、最初から作り直すならこのファイルを"
         "削除してください。"
     )

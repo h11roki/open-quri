@@ -31,7 +31,7 @@ def create_bedrock_client(*, profile: str, region: str) -> BaseClient:
 
 def _credentials_error(profile: str, reason: str) -> str:
     return (
-        f"AWS の認証情報を取得できませんでした（LLM_PROVIDER=bedrock）: {reason}\n"
+        f"AWS の認証情報を取得できませんでした（LLM_PROVIDER か EMBEDDING_PROVIDER が bedrock）: {reason}\n"
         "SSO を使う場合は、.env か環境変数の AWS_PROFILE にプロファイルを設定し、"
         "次のコマンドでログインしてください:\n"
         f"  aws sso login --profile {profile or '<your-profile>'}"

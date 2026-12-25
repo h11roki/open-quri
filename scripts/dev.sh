@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # pnpm dev のエントリポイント。
 #
-# demo-api の前提（uv / LLM_PROVIDER に対応する API キー / ANSWER_AGENT_MODEL_NAME /
-# 教材索引）が揃っていれば demo-api + learning-app を同時起動し、揃っていなければ案内を表示して
-# MSW モックモード（Phase 1 と同じ）で learning-app のみを起動する。
+# demo-api の前提（uv / LLM_PROVIDER と EMBEDDING_PROVIDER に対応する API キー /
+# ANSWER_AGENT_MODEL_NAME / 教材索引）が揃っていれば demo-api + learning-app を同時起動し、
+# 揃っていなければ案内を表示して MSW モックモード（Phase 1 と同じ）で learning-app のみを起動する。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

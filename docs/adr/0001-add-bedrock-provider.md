@@ -1,7 +1,7 @@
 # 0001. チャットと埋め込みの提供元に Amazon Bedrock を加える
 
 - 日付: 2026-12-22
-- 状態: 承認(回答の繰り返しを除く決定は [0003](0003-end-run-with-answer-basis.md) が置き換えた)
+- 状態: 承認(回答の繰り返しを除く決定は [0003](0003-end-run-with-answer-basis.md) が置き換えた。チャットと埋め込みで別の提供元を選ぶ設定は [0013](0013-choose-embedding-provider-separately.md) が足した)
 
 ## 背景
 
