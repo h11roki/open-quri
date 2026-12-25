@@ -18,6 +18,17 @@ from pydantic_ai.models import Model
 from evaluation.agreement import AgreementError, load_labels, measure_agreement
 from evaluation.cases import CasesError, EvalCase, find_citable_evidence, load_cases
 from evaluation.comparison import ComparisonError, compare_runs
+from evaluation.gate import decide_gate
+from evaluation.gate_check import RECORD_PATH, GateCheckError, answer_fingerprint, check_change
+from evaluation.gate_policy import GatePolicy, PolicyError, load_policy
+from evaluation.gate_record import (
+    FullSetRecord,
+    GateError,
+    GateRecord,
+    GateRecordError,
+    save_gate_record,
+)
+from evaluation.gate_report import format_gate_report
 from evaluation.judge import JudgeError, identify_judge, judge_run, read_searched_blocks
 from evaluation.lines import LineOutcome, LinesError, check_lines, load_lines, measure_side
 from evaluation.measurement import (
@@ -34,6 +45,7 @@ from evaluation.record import (
     load_agreement_record,
     save_record,
 )
+from evaluation.regression import record_regression
 from evaluation.report import (
     format_agreement_summary,
     format_agreement_table,
@@ -71,6 +83,8 @@ from src.infrastructure.retrieval.sqlite_retriever import (
 from src.main import create_app, validate_settings
 
 _RUNS_DIR = Path("data/eval/runs")
+_EVALUATION_DIR = Path(__file__).parent
+_POLICY_PATH = _EVALUATION_DIR / "gate_policy.json"
 _JUDGE_HELP = "採点に使うモデル（提供元:モデル。例: bedrock:us.amazon.nova-lite-v1:0）"
 
 
@@ -99,6 +113,10 @@ def main(
     run_parser.add_argument(
         "--judge", type=_parse_judge, help=f"測ったあとに採点する。{_JUDGE_HELP}"
     )
+    run_parser.add_argument(
+        "--regression", action="store_true", help="品質ゲートの退行ケースだけを測る"
+    )
+    _add_policy_option(run_parser)
     compare_parser = commands.add_parser("compare", help="保存した実行を前後で比べ、差の表を出す")
     for side, description in (("before", "変更前"), ("after", "変更後")):
         compare_parser.add_argument(
@@ -132,7 +150,46 @@ def main(
     agreement_parser.add_argument(
         "--json", type=Path, metavar="FILE", help="compare の --agreement に渡す記録を書く"
     )
+    gate_parser = commands.add_parser(
+        "gate", help="測った実行から品質ゲートの合否を出し、コミットする記録を書く"
+    )
+    for option, description, is_required in (
+        ("--regression", "退行ケースの実行（段階 1）", True),
+        ("--before", "調整用の全件の、変更前の実行（段階 2）", False),
+        ("--after", "調整用の全件の、変更後の実行（段階 2）", False),
+    ):
+        gate_parser.add_argument(
+            option, type=Path, nargs="+", required=is_required, metavar="RUN_DIR", help=description
+        )
+    _add_policy_option(gate_parser)
+    gate_parser.add_argument(
+        "--floor",
+        type=Path,
+        default=_EVALUATION_DIR / "floor_lines.json",
+        metavar="FILE",
+        help="絶対の下限（JSON）",
+    )
+    gate_parser.add_argument(
+        "--agreement", type=Path, metavar="FILE", help="agreement の --json で書いた一致の記録"
+    )
+    gate_parser.add_argument(
+        "--record",
+        type=Path,
+        default=_EVALUATION_DIR / "gate_record.json",
+        metavar="FILE",
+        help="書き出す記録",
+    )
+    gate_check_parser = commands.add_parser(
+        "gate-check", help="変更と、コミットした記録を照合する。LLM は呼ばない"
+    )
+    gate_check_parser.add_argument("--base", required=True, metavar="COMMIT", help="マージ先")
+    gate_check_parser.add_argument("--head", required=True, metavar="COMMIT", help="変更の側")
+    gate_check_parser.add_argument(
+        "--repo", type=Path, default=_EVALUATION_DIR, help="両方のコミットがあるリポジトリ"
+    )
     args = parser.parse_args(argv)
+    if args.command == "gate" and bool(args.before) is not bool(args.after):
+        gate_parser.error("--before と --after は両方渡してください")
 
     try:
         match args.command:
@@ -146,6 +203,20 @@ def main(
                 )
             case "agreement":
                 return _agreement(args.run, args.labels, json_path=args.json)
+            case "gate":
+                return _gate(
+                    args.regression,
+                    args.before,
+                    args.after,
+                    policy_path=args.policy,
+                    floor_path=args.floor,
+                    agreement_path=args.agreement,
+                    record_path=args.record,
+                )
+            case "gate-check":
+                checked = check_change(args.repo, base=args.base, head=args.head)
+                print(format_gate_report(checked.record, checked.decision))
+                return int(not checked.decision.is_passed)
             case "judge":
                 settings = settings or _load_settings()
                 return _judge(
@@ -163,6 +234,7 @@ def main(
                     ready_judge=_prepare_judge(args.judge, settings, judge_llm_provider)
                     if args.judge
                     else None,
+                    policy=load_policy(args.policy) if args.regression else None,
                 )
     except (
         SettingsError,
@@ -173,6 +245,10 @@ def main(
         AgreementError,
         LinesError,
         RecordError,
+        PolicyError,
+        GateError,
+        GateRecordError,
+        GateCheckError,
         IndexNotFoundError,
         IndexSchemaMismatchError,
         IndexEmbeddingModelMismatchError,
@@ -191,6 +267,12 @@ class _ReadyJudge:
 
     identity: Judge
     model: Model
+
+
+def _add_policy_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--policy", type=Path, default=_POLICY_PATH, metavar="FILE", help="退行ケースの一覧（JSON）"
+    )
 
 
 def _parse_judge(text: str) -> Judge:
@@ -236,10 +318,14 @@ def _run(
     settings: AgentSettings,
     llm_provider: LlmProvider,
     ready_judge: _ReadyJudge | None,
+    policy: GatePolicy | None,
 ) -> int:
     cases = load_cases(cases_path)
+    cases_sha256 = _sha256(cases_path)
+    if policy:
+        cases = policy.select_regression_cases(cases, cases_sha256=cases_sha256)
     index_path = Path(settings.index_db_path)
-    uncommitted_changes = bool(_git("status", "--porcelain"))
+    uncommitted_changes = has_uncommitted_changes(_EVALUATION_DIR)
     if uncommitted_changes:
         print(
             "注意: 未コミットの変更があります。この実行は、ほかの回と並べて compare に渡せません",
@@ -260,7 +346,7 @@ def _run(
                 model_name=settings.answer_agent_model_name,
                 embedding_model=f"{embedding_model.name}({embedding_model.dimensions})",
                 index_sha256=_sha256(index_path),
-                cases_sha256=_sha256(cases_path),
+                cases_sha256=cases_sha256,
                 citable_evidence=find_citable_evidence(cases, index_conn),
                 temperature=(answer_model.settings or {}).get("temperature", "指定なし"),
             ),
@@ -390,6 +476,58 @@ def _compare(
     )
 
 
+def _gate(
+    regression_dirs: list[Path],
+    before_dirs: list[Path] | None,
+    after_dirs: list[Path] | None,
+    *,
+    policy_path: Path,
+    floor_path: Path,
+    agreement_path: Path | None,
+    record_path: Path,
+) -> int:
+    policy, floor = load_policy(policy_path), load_lines(floor_path)
+    agreement = load_agreement_record(agreement_path) if agreement_path else None
+    regression = [load_run(run_dir) for run_dir in regression_dirs]
+    record = GateRecord(
+        regression=record_regression(regression, fingerprint=_measured_fingerprint(regression)),
+        full_set=_record_full_set(before_dirs, after_dirs, agreement=agreement)
+        if before_dirs and after_dirs
+        else None,
+    )
+    decision = decide_gate(record, policy=policy, floor=floor)
+    print(format_gate_report(record, decision))
+    save_gate_record(record_path, record)
+    return int(not decision.is_passed)
+
+
+def _record_full_set(
+    before_dirs: list[Path], after_dirs: list[Path], *, agreement: AgreementRecord | None
+) -> FullSetRecord:
+    before = [load_run(run_dir) for run_dir in before_dirs]
+    after = [load_run(run_dir) for run_dir in after_dirs]
+    judgement = after[0].judgement
+    if agreement and judgement and agreement.judge != judgement.judge:
+        raise GateError("一致の記録と実行の採点で、採点器が違います")
+    return FullSetRecord(
+        before_fingerprint=_measured_fingerprint(before),
+        after_fingerprint=_measured_fingerprint(after),
+        comparison=ComparisonRecord.from_comparison(
+            compare_runs(before=before, after=after),
+            before=before,
+            after=after,
+            agreement=agreement,
+        ),
+        after_measurements=measure_side(after),
+    )
+
+
+def _measured_fingerprint(runs: list[Run]) -> str:
+    if any(run.manifest.uncommitted_changes for run in runs):
+        raise GateError("未コミットの変更がある実行は使えません。コミットしてから測ってください")
+    return answer_fingerprint(_EVALUATION_DIR, runs[0].manifest.git_commit)
+
+
 def _agreement(run_dirs: list[Path], labels_path: Path, *, json_path: Path | None) -> int:
     runs = [load_run(run_dir) for run_dir in run_dirs]
     report = measure_agreement(runs, load_labels(labels_path))
@@ -452,9 +590,15 @@ async def _measure_cases(
             app.state.chat_conn.close()
 
 
+def has_uncommitted_changes(directory: Path) -> bool:
+    """品質ゲートの記録は、測る内容を変えないので数えない。段階 1 の記録を書いたまま段階 2 を測れる"""
+    excluded = f":(top,exclude){RECORD_PATH}"
+    return bool(_git("-C", str(directory), "status", "--porcelain", "-uall", "--", ":/", excluded))
+
+
 def _git(*args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=Path(__file__).parent, capture_output=True, text=True, check=True
+        ["git", *args], cwd=_EVALUATION_DIR, capture_output=True, text=True, check=True
     ).stdout.strip()
 
 
