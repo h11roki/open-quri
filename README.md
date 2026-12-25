@@ -125,8 +125,9 @@ flowchart TB
 | 改善 1（デスクトップ版の回答の終わり方も変わる）、1 回答の上限（時間は demo-api だけ、トークンは `chat-core` の既定値） | `packages/chat-core/`、`packages/chat-presentation-adapters/`、`apps/demo-api/src/main.py` | [ADR 0003](docs/adr/0003-end-run-with-answer-basis.md)、[ADR 0010](docs/adr/0010-answer-limits.md) |
 | 改善 2 | `apps/demo-api/src/infrastructure/retrieval/question_search.py` | [ADR 0005](docs/adr/0005-search-question-first.md) |
 | 同時に検索すると、結果が混ざるか失敗する不具合の直し | `apps/demo-api/src/infrastructure/index_db.py` | [PR #7](https://github.com/h11roki/open-quri/pull/7) |
+| 会話を開き直すと、出典から教材を開けなかった不具合の直し（改善の前からあったもの） | `apps/demo-api/src/presentation/rest/threads.py` | [PR #24](https://github.com/h11roki/open-quri/pull/24) |
 | ときどき落ちるテストと、`ruff` の指摘の直し | `packages/auth-react/`、`packages/contracts/` | [PR #18](https://github.com/h11roki/open-quri/pull/18) |
-| 評価の道具と合格ライン | `apps/demo-api/evaluation/` | [ADR 0002](docs/adr/0002-rag-evaluation.md)、[ADR 0008](docs/adr/0008-acceptance-lines.md) |
+| 評価の道具（合格率の内訳と悪化した質問の報告、合格ラインでの判定を含む） | `apps/demo-api/evaluation/` | [ADR 0002](docs/adr/0002-rag-evaluation.md)、[ADR 0008](docs/adr/0008-acceptance-lines.md)、[PR #13](https://github.com/h11roki/open-quri/pull/13)、[PR #14](https://github.com/h11roki/open-quri/pull/14) |
 | 品質ゲートの道具（CI にはまだつないでいない） | `apps/demo-api/evaluation/` | [ADR 0007](docs/adr/0007-quality-gate.md) |
 | 安全設計と費用試算の文書 | `docs/` | [安全設計](docs/safety-design.md)、[費用試算](docs/rag-cost-model.md) |
 
