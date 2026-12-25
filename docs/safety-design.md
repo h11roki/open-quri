@@ -79,11 +79,11 @@
 | モデル | 鍵は通信のクライアントが持つ。システムプロンプトにもツールの引数にも入れない |
 | 画面 | チャットのエラーは、決まった文だけを返す（`packages/chat-presentation-adapters/src/quri_chat_presentation_adapters/sse_chat_serializer.py`） |
 | トレース | 書き出す項目に鍵は無い（`apps/demo-api/src/infrastructure/trace_log.py`）。質問と回答の文は残る |
+| 設定のエラー | `.env` の変数名や値を書き間違えたときのエラーには、変数の名前と理由だけが出て、値は出ない（`apps/demo-api/src/config.py`） |
 | コミット | `.env` と `apps/demo-api/data/` は `.gitignore` で外す。CI は毎回、gitleaks で履歴も調べる（`.github/workflows/secret-scan.yml`） |
 
 ターミナルの表示とログには、次の穴が残る。人に見せる前に中身を確かめる。
 
-- `.env` の変数名を書き間違えると、サーバーを直接起動したときのエラーに、その変数の値が出る。`pnpm dev` の事前の確認では、名前だけが出る
 - AWS の認証に失敗したときの表示に、アカウント ID とロール名が入ることがある
 - LLM の提供元が返したエラーの本文は、そのままログに残る。その中に鍵の一部が入らないかは未確認
 

@@ -27,7 +27,11 @@ class AgentSettings(BaseSettings):
     quri_trace: bool = False
     quri_trace_file: str = "data/traces.jsonl"
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {
+        "env_file": ".env",
+        "env_file_encoding": "utf-8",
+        "hide_input_in_errors": True,
+    }
 
     def require_api_key(self, provider: ApiKeyProviderName) -> str:
         """provider の API キーを返す。
