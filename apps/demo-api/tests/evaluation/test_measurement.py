@@ -200,6 +200,31 @@ async def test_失敗した検索と0件の検索を区別する(
     assert measured.failed_search_count == failed_search_count
 
 
+async def test_画面に出せる教材が無い検索は失敗に数えない(
+    eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    async def stream_fn(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        searched_by_app_only = sum(isinstance(message, ModelResponse) for message in messages) == 1
+        if searched_by_app_only:
+            query = json.dumps({"query": "シークレットキーワード"})
+            yield {0: DeltaToolCall(name="keyword_search", json_args=query)}
+        else:
+            yield "回答です。"
+
+    measured = await _measure(
+        FunctionModel(stream_function=stream_fn, model_name=MODEL_NAME),
+        eval_settings,
+        index_conn,
+        tmp_path,
+    )
+
+    assert isinstance(measured, Answered)
+    assert len(measured.searches[1].block_ids) == 1
+    assert measured.failed_search_count == 0
+
+
 async def test_アプリが先にする検索だけが失敗しても失敗に数える(
     eval_settings: AgentSettings, index_conn: sqlite3.Connection, tmp_path: Path
 ) -> None:

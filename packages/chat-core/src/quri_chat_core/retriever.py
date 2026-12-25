@@ -21,6 +21,7 @@ from quri_chat_core.infrastructure.agent_run_state import (
     RetrievalTool,
     RetrievalToolFactory,
 )
+from quri_chat_core.infrastructure.retrieved_text import format_for_model
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +90,7 @@ def build_retrieval_tool_factory(
                 if not blocks:
                     return _EMPTY_RESULT_MESSAGE
                 ctx.deps.add_returned_blocks(ctx.tool_call_id or "", blocks)
-                return "\n\n".join(
-                    f"[block_id:{b.block_id}]\n[{b.title}]\n{b.content}" for b in blocks
-                )
+                return format_for_model(blocks)
             except Exception:
                 logger.exception("%s 例外", tool_name)
                 return _ERROR_MESSAGE

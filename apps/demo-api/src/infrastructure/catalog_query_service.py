@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 from datetime import UTC, datetime
+from os.path import normpath
 from uuid import UUID
 
 from py_models import (
@@ -83,6 +84,13 @@ class CatalogQueryService:
 
     async def get_material(self, material_id: UUID) -> MaterialDetail | None:
         return await asyncio.to_thread(self._get_material_sync, material_id)
+
+    async def is_visible_file(self, file_name: str) -> bool:
+        rows = await asyncio.to_thread(
+            self._conn.execute, "SELECT file_name FROM materials WHERE visible = 1"
+        )
+        requested = normpath(file_name)
+        return any(normpath(row["file_name"]) == requested for row in rows)
 
     async def resolve_scope(self, scope: Scope | None) -> ResolvedScope | None:
         """スコープ slug を人間が読める名前に解決する。
@@ -193,7 +201,7 @@ class CatalogQueryService:
                    l.title AS lecture_title
             FROM materials m
             JOIN lectures l ON l.course_slug = m.course_slug AND l.slug = m.lecture_slug
-            WHERE m.course_slug = ?
+            WHERE m.course_slug = ? AND m.visible = 1
             ORDER BY m.position ASC
             """,
             (course_slug,),
@@ -219,7 +227,7 @@ class CatalogQueryService:
             """
             SELECT id, title, file_name, visible, position, google_drive_file_id
             FROM materials
-            WHERE course_slug = ? AND lecture_slug = ?
+            WHERE course_slug = ? AND lecture_slug = ? AND visible = 1
             ORDER BY position ASC
             """,
             (course_slug, lecture_slug),
@@ -232,7 +240,7 @@ class CatalogQueryService:
             SELECT m.id, m.title, m.file_name, m.visible, m.position,
                    m.course_slug, m.lecture_slug, m.google_drive_file_id
             FROM materials m
-            WHERE m.id = ?
+            WHERE m.id = ? AND m.visible = 1
             """,
             (str(material_id),),
         )

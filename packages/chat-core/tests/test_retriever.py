@@ -1,11 +1,14 @@
 """Retriever 公開境界（build_retrieval_tool_factory）のテスト"""
 
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from pydantic_ai.messages import ModelMessage, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
-from quri_chat_core.application.chat_engine_event import ToolCallStarted
+from quri_chat_core.application.chat_engine_event import ToolCallStarted, ToolOutputAvailable
 from quri_chat_core.domain.retrieval import RetrievedBlock
 from quri_chat_core.domain.value_objects.resolved_scope import ResolvedScope
 from quri_chat_core.domain.value_objects.source_document import SourceDocument
@@ -168,3 +171,72 @@ class TestEngineIntegration:
         assert len(source_docs) == 1
         assert source_docs[0].title == "第1章"
         assert retriever.calls, "Retriever.search が呼ばれること"
+
+
+_VISIBLE_BLOCK = _make_block()
+_HIDDEN_BLOCK = _make_block(
+    block_id=UUID("33333333-3333-3333-3333-333333333333"),
+    title="書き起こし",
+    content="講義の書き起こしの本文",
+    visible=False,
+)
+_VISIBLE_TEXT = (
+    "[block_id:22222222-2222-2222-2222-222222222222]\n[第1章]\nニューラルネットワークの基礎知識"
+)
+_HIDDEN_TEXT = (
+    "[block_id:33333333-3333-3333-3333-333333333333]\n[書き起こし]\n講義の書き起こしの本文"
+)
+
+
+@pytest.mark.parametrize(
+    ("blocks", "model_text", "screen_text"),
+    [
+        pytest.param(
+            [_HIDDEN_BLOCK, _VISIBLE_BLOCK],
+            f"{_HIDDEN_TEXT}\n\n{_VISIBLE_TEXT}",
+            _VISIBLE_TEXT,
+            id="公開の教材だけを画面に出す",
+        ),
+        pytest.param(
+            [_HIDDEN_BLOCK],
+            _HIDDEN_TEXT,
+            "（表示できる教材はありませんでした）",
+            id="公開の教材が無ければそう伝える",
+        ),
+        pytest.param(
+            [],
+            "（関連する教材が見つかりませんでした）",
+            "（関連する教材が見つかりませんでした）",
+            id="0件なら両方に見つからないと伝える",
+        ),
+    ],
+)
+async def test_検索の結果は_モデルには全部_画面には公開の教材だけが渡る(
+    blocks: list[RetrievedBlock], model_text: str, screen_text: str
+) -> None:
+    model_texts: list[object] = []
+
+    async def stream(
+        messages: list[ModelMessage], _info: AgentInfo
+    ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
+        returned = [part for part in messages[-1].parts if isinstance(part, ToolReturnPart)]
+        if returned:
+            model_texts.extend(part.content for part in returned)
+            yield "回答です。"
+        else:
+            yield {0: DeltaToolCall(name="vector_search", json_args='{"query": "質問"}')}
+
+    engine = PydanticAIChatEngine(
+        model=FunctionModel(stream_function=stream),
+        tool_factories=[
+            build_retrieval_tool_factory(
+                _FakeRetriever(blocks=blocks), tool_name="vector_search", description="Search."
+            )
+        ],
+    )
+
+    events = [event async for event in engine.stream_response("質問", history=())]
+
+    assert model_texts == [model_text]
+    outputs = [event.output for event in events if isinstance(event, ToolOutputAvailable)]
+    assert outputs == [{"result": screen_text}]

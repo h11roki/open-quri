@@ -69,6 +69,7 @@ from quri_chat_core.infrastructure.figure_instructions import (
 )
 from quri_chat_core.infrastructure.figure_load_limits import FigureLoadLimits
 from quri_chat_core.infrastructure.figure_review import FigureBlockReviewer, review_figure
+from quri_chat_core.infrastructure.retrieved_text import format_for_screen
 from quri_chat_core.infrastructure.trace_record import TraceSink, build_trace_record
 
 logger = logging.getLogger(__name__)
@@ -231,7 +232,6 @@ def _select_cited_blocks(
 ) -> tuple[list[RetrievedBlock], list[RejectedBlockId]]:
     """回答に使用された visible な RetrievedBlock を、引用に出すものとして選ぶ。重複は除外。
 
-    visible 制御の単一の境界 (詳細は infra/CLAUDE.md "Chat RAG: visible Semantics" 参照)。
     used_block_ids が未申告の場合は、一般知識を教材由来に見せないため citation を出さない。
 
     Returns:
@@ -498,7 +498,12 @@ class PydanticAIChatEngine:
                         result_part = result_event.part
                         output: dict[str, Any] = {}
                         if isinstance(result_part, ToolReturnPart):
-                            tool_content: Any = result_part.content
+                            returned = deps.returned_blocks.get(result_part.tool_call_id)
+                            tool_content: Any = (
+                                result_part.content
+                                if returned is None
+                                else format_for_screen(returned)
+                            )
                             if isinstance(tool_content, str):
                                 output = {"result": tool_content}
                             elif isinstance(tool_content, dict):
