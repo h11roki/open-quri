@@ -5,13 +5,17 @@ BedrockEmbedder)を使い、Bedrock の HTTP だけを差し替える。
 """
 
 import json
+import sqlite3
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from botocore.awsrequest import AWSPreparedRequest, AWSResponse
 from botocore.exceptions import UnauthorizedSSOTokenError
 from httpx import ASGITransport, AsyncClient
 
+from src import main
 from src.config import AgentSettings
 from src.infrastructure.embeddings import BEDROCK_EMBEDDING_MODEL
 from src.infrastructure.index_builder import build_index
@@ -58,6 +62,27 @@ async def _post_chat(
         )
     assert response.status_code == 200
     return parse_sse_events(response.text)
+
+
+class _StalledBedrockApi(FakeBedrockApi):
+    """会話の要求を受けても、released になるまで応答を始めない"""
+
+    def __init__(self) -> None:
+        super().__init__([model_turn(_ANSWER)])
+        self.released = threading.Event()
+
+    def _respond(self, request: AWSPreparedRequest, **kwargs: object) -> AWSResponse:
+        if request.url.endswith("/converse-stream"):
+            self.released.wait(timeout=5)
+        return super()._respond(request, **kwargs)
+
+
+def _saved_message_count(tmp_path: Path) -> int:
+    conn = sqlite3.connect(tmp_path / "chat.sqlite")
+    try:
+        return conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    finally:
+        conn.close()
 
 
 class TestBedrockChat:
@@ -135,3 +160,47 @@ class TestBedrockChat:
         assert "（教材検索でエラーが発生しました）" in json.dumps(
             api.converse_requests[0]["messages"], ensure_ascii=False
         )
+
+    @pytest.mark.parametrize(
+        ("input_tokens", "output_tokens", "error_code"),
+        [
+            (50_001, 5, "usage_limit_exceeded"),
+            (10, 249_991, "generation_failed"),
+        ],
+        ids=["1 要求の入力", "1 回答の合計"],
+    )
+    async def test_トークンの上限を超えた回答は全文が届いたあとにエラーになり保存されない(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        error_code: str,
+        bedrock_index_conn: IndexConnection,
+        tmp_path: Path,
+    ) -> None:
+        api = FakeBedrockApi(
+            [model_turn(_ANSWER, input_tokens=input_tokens, output_tokens=output_tokens)]
+        )
+
+        events = await _post_chat(api, bedrock_index_conn, tmp_path)
+
+        assert "".join(e["delta"] for e in events if e.get("type") == "text-delta") == _ANSWER
+        error = next(e for e in events if e.get("type") == "error")
+        assert error["errorCode"] == error_code
+        assert events[-1] == {"type": "finish", "reason": "error"}
+        assert _saved_message_count(tmp_path) == 0
+
+    async def test_モデルが応答を始めなければ時間の上限で回答を打ち切る(
+        self,
+        bedrock_index_conn: IndexConnection,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(main, "ANSWER_TIME_LIMIT_S", 0.2)
+        api = _StalledBedrockApi()
+
+        events = await _post_chat(api, bedrock_index_conn, tmp_path)
+
+        api.released.set()
+        error = next(e for e in events if e.get("type") == "error")
+        assert error["errorCode"] == "generation_failed"
+        assert _saved_message_count(tmp_path) == 0

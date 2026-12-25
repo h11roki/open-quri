@@ -40,7 +40,12 @@ def _event_stream_message(event_type: str, payload: dict) -> bytes:
     return message + struct.pack("!I", zlib.crc32(message))
 
 
-def model_turn(*text_deltas: str, tool: tuple[str, dict] | None = None) -> bytes:
+def model_turn(
+    *text_deltas: str,
+    tool: tuple[str, dict] | None = None,
+    input_tokens: int = 10,
+    output_tokens: int = 5,
+) -> bytes:
     """本文の差分と、あればツール呼び出し 1 つからなる ConverseStream の応答"""
     events: list[tuple[str, dict]] = [("messageStart", {"role": "assistant"})]
     events += [
@@ -70,7 +75,11 @@ def model_turn(*text_deltas: str, tool: tuple[str, dict] | None = None) -> bytes
         (
             "metadata",
             {
-                "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+                "usage": {
+                    "inputTokens": input_tokens,
+                    "outputTokens": output_tokens,
+                    "totalTokens": input_tokens + output_tokens,
+                },
                 "metrics": {"latencyMs": 1},
             },
         ),

@@ -9,10 +9,10 @@ const messages: ChatMessageItem[] = [
   { id: 'assistant-1', role: 'assistant', content: '回答' },
 ]
 
-function renderConversation() {
+function renderConversation(shownMessages: ChatMessageItem[] = messages) {
   return render(
     <ChatConversation
-      messages={messages}
+      messages={shownMessages}
       inputValue=""
       onInputChange={() => {}}
       onSubmit={() => {}}
@@ -52,5 +52,22 @@ describe('ChatConversation の回答コピーボタン', () => {
     unmount()
 
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('ChatConversation の回答の画像', () => {
+  it('外の画像は読み込まず代わりの文字を出し、埋め込みの画像だけを出す', () => {
+    const embedded = 'data:image/png;base64,iVBORw0KGgo='
+    const { container } = renderConversation([
+      {
+        id: 'assistant-1',
+        role: 'assistant',
+        content: `![外の図](https://example.com/collect?q=secret)\n\n![中の図](${embedded})`,
+      },
+    ])
+
+    const sources = [...container.querySelectorAll('img')].map((img) => img.getAttribute('src'))
+    expect(sources).toEqual([embedded])
+    expect(screen.getByText('外の図')).toBeTruthy()
   })
 })
