@@ -1,5 +1,6 @@
 """保存した実行から、質問ごとの指標を計算する。定義は docs/adr/0002-rag-evaluation.md"""
 
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
@@ -23,6 +24,13 @@ from evaluation.run_store import (
 
 DIRECT_SEARCH_TOP_K = 5
 CORRECTNESS_LABEL = "正答率"
+# モデルは Markdown に合わせて `_` を `\_` と書くことがある
+_INTERNAL_TEXT = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?:record\\?_answer\\?_basis|answer\\?_type|used\\?_source\\?_refs|used\\?_block\\?_ids"
+    r"|block\\?_id|quri:source|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    r"(?![A-Za-z0-9_])"
+)
 
 
 class Unit(Enum):
@@ -73,6 +81,12 @@ def score_run(run: Run) -> RunScore:
             *_retrieval_metrics(pairs),
             *(_quality_metrics(run.results, run.judgement) if run.judgement else ()),
             *_citation_metrics(pairs, citable=run.manifest.citable_evidence),
+            _answered_metric(
+                run.results,
+                "内部の文字が出た回答の割合",
+                Unit.RATIO,
+                lambda chat: _INTERNAL_TEXT.search(chat.answer) is not None,
+            ),
             *_time_metrics(run.results),
             *_cost_metrics(run.results, model_name=run.manifest.model_name),
         ),
