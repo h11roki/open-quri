@@ -30,6 +30,8 @@ _INTERNAL_TEXT = re.compile(
     r"(?:record\\?_answer\\?_basis|answer\\?_type|used\\?_source\\?_refs|used\\?_block\\?_ids"
     r"|block\\?_id|quri:source|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
     r"(?![A-Za-z0-9_])"
+    # 途中のタグは、プロンプトの書き方の説明かもしれないので数えない
+    r"|\A\s*<(?:answer|response)>"
 )
 
 
