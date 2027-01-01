@@ -131,12 +131,7 @@ class TestGeminiChat:
             [
                 _stream(
                     _model_turn(
-                        {
-                            "functionCall": {
-                                "name": "vector_search",
-                                "args": {"query": "パーセプトロン"},
-                            }
-                        }
+                        {"functionCall": {"name": "vector_search", "args": {"query": "勾配"}}}
                     )
                 ),
                 _stream(
@@ -154,19 +149,24 @@ class TestGeminiChat:
         assert events[-1] == {"type": "finish", "reason": "stop"}
         # 質問は検索クエリ用として Gemini で埋め込まれる
         assert [(r["content"]["parts"][0]["text"], r["taskType"]) for r in api.embed_requests] == [
-            ("パーセプトロン", "RETRIEVAL_QUERY")
+            ("パーセプトロンとは？", "RETRIEVAL_QUERY"),
+            ("勾配", "RETRIEVAL_QUERY"),
         ]
-        # 検索で見つかった教材の本文が、2 回目の生成のときに Gemini へ渡る
-        function_responses = [
-            part["functionResponse"]
-            for content in api.generate_requests[1]["contents"]
-            for part in content["parts"]
-            if "functionResponse" in part
-        ]
-        assert [r["name"] for r in function_responses] == ["vector_search"]
-        assert "パーセプトロンは最も単純なニューラルネットワークである" in json.dumps(
-            function_responses[0]["response"], ensure_ascii=False
+        # 先に検索した結果が 1 回目の生成のときに、Gemini が頼んだ検索の結果も 2 回目に渡る
+        first_responses, second_responses = (
+            [
+                part["functionResponse"]
+                for content in request["contents"]
+                for part in content["parts"]
+                if "functionResponse" in part
+            ]
+            for request in api.generate_requests
         )
+        assert [r["name"] for r in first_responses] == ["vector_search"]
+        assert "パーセプトロンは最も単純なニューラルネットワークである" in json.dumps(
+            first_responses[0]["response"], ensure_ascii=False
+        )
+        assert [r["name"] for r in second_responses] == ["vector_search"] * 2
         trace_file = tmp_path / "traces.jsonl"
         if trace:
             record = json.loads(trace_file.read_text(encoding="utf-8"))
@@ -201,16 +201,6 @@ class TestGeminiChat:
     ) -> None:
         api = FakeGeminiApi(
             [
-                _stream(
-                    _model_turn(
-                        {
-                            "functionCall": {
-                                "name": "vector_search",
-                                "args": {"query": "パーセプトロン"},
-                            }
-                        }
-                    )
-                ),
                 _stream(_model_turn({"text": "教材を検索できませんでした。"})),
             ],
             embed_rate_limited=True,
@@ -220,5 +210,5 @@ class TestGeminiChat:
 
         assert events[-1] == {"type": "finish", "reason": "stop"}
         assert "（教材検索でエラーが発生しました）" in json.dumps(
-            api.generate_requests[1]["contents"], ensure_ascii=False
+            api.generate_requests[0]["contents"], ensure_ascii=False
         )

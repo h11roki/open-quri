@@ -6,6 +6,8 @@ RAG チャットを、単体で動く形で提供します。
 
 - 検索エンジン本体: [`packages/chat-core`](../../packages/chat-core)（`quri-chat-core`）
 - 検索の実装: sqlite による `Retriever` 実装（このアプリの `src/infrastructure/retrieval/`）
+- 会話の最初の質問は、回答のモデルに送る前に、アプリが質問文のままベクトル検索します。2 問目からは、
+  検索するかどうかと検索語をモデルが決めます（[ADR 0005](../../docs/adr/0005-search-question-first.md)）
 
 ## 必要なもの
 
@@ -79,8 +81,8 @@ uv run uvicorn "src.main:create_app" --factory --reload --host 127.0.0.1 --port 
 --- end trace ---
 ```
 
-- `[tool call]` / `[tool return]`: AI が呼んだ検索のツールと検索語、返ったチャンク（ID の先頭 8 文字・
-  教材名・検索の種類・スコア・本文の先頭）
+- `[tool call]` / `[tool return]`: 検索のツールと検索語、返ったチャンク（ID の先頭 8 文字・
+  教材名・検索の種類・スコア・本文の先頭）。会話の最初の質問では、1 件目はアプリが質問文のまま呼んだものです
 - `[answer basis]`: AI が `record_answer_basis` で申告した回答の種類（answer_type）と、根拠に申告した
   チャンクの数・引用に採った数・外した数。外した ID は全桁と理由を出します
   - `UUID として読めない ID`（`invalid_uuid`）
@@ -325,6 +327,7 @@ OpenAI のキーがなくても、Google AI Studio の無料枠の Gemini API �
 [Gemini API のレート制限のページ](https://ai.google.dev/gemini-api/docs/rate-limits)で確認してください。
 1 つの質問で、回答のモデルを検索ツールの呼び出しと回答の生成のために複数回（最大 10 回）、
 埋め込みモデルを `vector_search` の呼び出しごとに 1 回呼ぶため、続けて質問すると早く上限に達します。
+会話の最初の質問では、必ず 1 回は埋め込みモデルを呼びます。
 
 上限に達したときの表示と対処:
 
@@ -378,19 +381,18 @@ Bedrock の呼び出しには料金がかかります（[料金](https://aws.ama
 
 ### Nova の既知の制限
 
-demo-api は、Nova が本文に書く `<thinking>` と、同じ回答の繰り返しを除いて表示します。次の動きは残ります。
+demo-api は、Nova が本文に書く `<thinking>` を除いて表示します。次の動きは残ります。
 
-| 動き | Nova Lite 1 往復目 | Nova Lite 2 往復目 | Nova Micro 1 往復目 | Nova Micro 2 往復目 |
-|---|---|---|---|---|
-| 回答に出典が付かない | 40 回中 17 回 | 12 回中 6 回 | 40 回中 14 回 | 12 回中 8 回 |
-| `record_answer_basis`、`block_id`、`answer_type` という内部の文字が回答に出る | 40 回中 12 回 | 12 回中 4 回 | 40 回中 8 回 | 12 回中 0 回 |
-| 根拠の申告などを繰り返し、ツールの上限に達してエラーになる | 40 回中 3 回 | 12 回中 0 回 | 40 回中 0 回 | 12 回中 2 回 |
+| 動き | Nova Lite、1 往復目 |
+|---|---|
+| 回答に出典が付かない | 120 回中 21 回 |
+| `record_answer_basis`、`block_id`、`answer_type` という内部の文字が回答に出る | 120 回中 18 回 |
 
-- 2026-12-22 に、自作の短い教材 4 件とテスト用の埋め込みで測りました。質問は 1 往復目が 10 種類、2 往復目が 3 種類で、
-  同じ質問を繰り返しています。実際の教材での頻度は違うことがあります
-- 質問 5 種類の別の測定では、2 往復目の Nova Lite で 3 回中 3 回とも出典が付かず、内部の文字は 1 往復目の
-  Nova Lite と Nova Micro のどちらでも 10 回中 4 回出ました
-- 言い換えた 2 回目の回答や、「説明しました」のような短い文は、回答のあとに残ることがあります
+- 2026-12-24 に、自作の短い教材 4 件とテスト用の埋め込みで測りました。10 種類の質問を 12 回ずつ繰り返しています。
+  実際の教材での頻度は違うことがあります
+- 最初の質問をアプリが先に検索する（ADR 0005）前の値です
+- 2 往復目と Nova Micro は、今の終え方（ADR 0003）にしてからは測っていません
+- 教材に答えが無い質問でも、近い話題の教材を出典に付けて答えることがあります（ADR 0005）
 - `<thinking>` というタグそのものを質問すると、説明の一部が消えることがあります
 
 ### boto3 を使う理由
@@ -427,7 +429,7 @@ src/infrastructure/
   chunking.py                  # チャンク分割（matsuolab/quri の pipeline のコピー、150/20 トークン）
   embeddings.py                # Embedder Protocol と OpenAI / Gemini / Bedrock 実装
   bedrock_client.py            # Bedrock のクライアントの作成と、起動時の認証情報の確認
-  nova_answer_filter.py        # Nova の回答から考え中の文と繰り返しを除く
+  nova_answer_filter.py        # Nova の回答から考え中の文を除く
   llm_provider.py              # LLM_PROVIDER ごとのチャットモデルと Embedder の組み立て
   retrieval/sqlite_retriever.py  # keyword / vector の Retriever 実装
 scripts/build_index.py         # 索引ビルド CLI
