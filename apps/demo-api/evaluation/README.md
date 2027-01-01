@@ -126,6 +126,10 @@ uv run python -m evaluation judge data/eval/runs/<実行> --judge bedrock:us.ama
 
 人が付けた合否と比べます。不合格の再現率が 0.8 以上で、κ が 0.6 以上の採点器だけを、改善の根拠に使います。
 
+AI が付けた合否は渡さないでください。表示はどれも「人との一致」になり、正答率の線が判定されてしまいます。この
+リポジトリの評価では人の採点を行っていないので、正答率は参考です
+（[ADR 0002](../../../docs/adr/0002-rag-evaluation.md)）。
+
 ```bash
 uv run python -m evaluation agreement --run data/eval/runs/<実行 1> data/eval/runs/<実行 2> --labels <ラベル>
 ```
