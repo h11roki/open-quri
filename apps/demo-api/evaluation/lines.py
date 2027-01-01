@@ -23,7 +23,7 @@ from evaluation.run_store import Run
 
 
 class LinesError(Exception):
-    """合格ラインのファイルを読めない"""
+    """線のファイルを読めない"""
 
 
 class AcceptanceLines(FrozenModel):
@@ -99,7 +99,7 @@ def load_lines(path: Path) -> AcceptanceLines:
     try:
         return AcceptanceLines.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValidationError) as e:
-        raise LinesError(f"合格ラインを読めません: {path}: {e}") from e
+        raise LinesError(f"線のファイルを読めません: {path}: {e}") from e
 
 
 def measure_side(runs: Sequence[Run]) -> SideMeasurements:

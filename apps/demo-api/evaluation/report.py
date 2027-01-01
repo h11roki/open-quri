@@ -197,7 +197,9 @@ def _format_kappa(agreement: Agreement) -> str:
     return _NOT_AVAILABLE if agreement.kappa is None else f"{agreement.kappa:.2f}"
 
 
-def format_lines_table(side: SideMeasurements, results: Sequence[LineResult]) -> str:
+def format_lines_table(
+    side: SideMeasurements, results: Sequence[LineResult], *, title: str = "合格ライン"
+) -> str:
     cited = side.cited_without_answer
     answered = f"回答 {side.answer_count} 件、失敗 {side.failed_answer_count} 件"
     rows = {
@@ -242,11 +244,11 @@ def format_lines_table(side: SideMeasurements, results: Sequence[LineResult]) ->
             "数え方: 後の実行だけ。正答率は、後のすべての回で合否が決まった質問で、"
             "回答の失敗を不合格に数える。時間と費用は回答できた分",
             "",
-            "| 合格ライン | 実測 | 線 | 判定 |",
+            f"| {title} | 実測 | 線 | 判定 |",
             "|---|---|---|---|",
             *map(row, results),
             "",
-            f"合格ライン: {'全部の線を満たした' if is_met else '満たしていない線か、判定できない線がある'}",
+            f"{title}: {'全部の線を満たした' if is_met else '満たしていない線か、判定できない線がある'}",
         ]
     )
 

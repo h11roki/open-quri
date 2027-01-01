@@ -221,5 +221,5 @@ def test_線が欠けるか形が違うファイルを断る(tmp_path: Path, cha
         encoding="utf-8",
     )
 
-    with pytest.raises(LinesError, match="合格ラインを読めません"):
+    with pytest.raises(LinesError, match="線のファイルを読めません"):
         load_lines(path)
