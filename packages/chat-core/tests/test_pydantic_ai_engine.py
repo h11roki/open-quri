@@ -1,5 +1,7 @@
 """PydanticAIChatEngine のテスト"""
 
+import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import AsyncIterable, AsyncIterator, Sequence
@@ -57,7 +59,6 @@ from quri_chat_core.infrastructure.pydantic_ai_engine import (
     _BASE_SYSTEM_PROMPT,
     _CITATION_MARKER_END,
     _CITATION_MARKER_START,
-    _USER_VISIBLE_TOOLS,
     PydanticAIChatEngine,
 )
 from tests.conftest import make_scripted_chat_model
@@ -123,17 +124,9 @@ def _make_engine(
 
     call_tools に tool 名のリストを指定すると、それらのツールを順に呼ぶ。
     """
-    engine = PydanticAIChatEngine.__new__(PydanticAIChatEngine)
-    engine._figures_enabled = False
-    engine._model = TestModel(call_tools=call_tools or [])  # type: ignore[assignment]
-    engine._tool_factories = tool_factories
-    engine._run_limits = DEFAULT_USAGE_LIMITS
-    engine._extra_tools = ()
-    engine._visible_tools = _USER_VISIBLE_TOOLS
-    engine._extra_instructions = None
-    engine._capabilities = ()
-    engine._trace_sink = None
-    return engine
+    return PydanticAIChatEngine(
+        model=TestModel(call_tools=call_tools or []), tool_factories=tool_factories
+    )
 
 
 def _make_scripted_engine(
@@ -145,23 +138,15 @@ def _make_scripted_engine(
     search_tool_name: str = "keyword_search",
 ) -> PydanticAIChatEngine:
     """検索と回答根拠申告を行う scripted engine を作る。"""
-    tool_factories = _make_tool_factories(blocks, [search_tool_name])
-    engine = PydanticAIChatEngine.__new__(PydanticAIChatEngine)
-    engine._figures_enabled = False
-    engine._model = make_scripted_chat_model(
-        search_tool_name=search_tool_name,
-        answer_type=answer_type,
-        used_block_ids=used_block_ids,
-        result_text=result_text,
-    )  # type: ignore[assignment]
-    engine._tool_factories = tool_factories
-    engine._run_limits = DEFAULT_USAGE_LIMITS
-    engine._extra_tools = ()
-    engine._visible_tools = _USER_VISIBLE_TOOLS
-    engine._extra_instructions = None
-    engine._capabilities = ()
-    engine._trace_sink = None
-    return engine
+    return PydanticAIChatEngine(
+        model=make_scripted_chat_model(
+            search_tool_name=search_tool_name,
+            answer_type=answer_type,
+            used_block_ids=used_block_ids,
+            result_text=result_text,
+        ),
+        tool_factories=_make_tool_factories(blocks, [search_tool_name]),
+    )
 
 
 def _make_message(role: MessageRole, content: str) -> Message:
@@ -1528,3 +1513,76 @@ class TestFigureKindsEnabled:
         events = [e async for e in engine.stream_response("質問", (), resolved_scope=None)]
 
         assert "".join(e.content for e in events if isinstance(e, TextDelta)) == "答えです。"
+
+
+class TestAnswerTimeLimit:
+    """1 回答の時間の上限（answer_time_limit_s）のテスト"""
+
+    async def test_モデルが止まって取り消しにも応じなければ上限で打ち切る(self) -> None:
+        released = asyncio.Event()
+
+        async def stall(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "途中まで"
+            # boto3 の読み取りはスレッドで待つので、取り消しても待ちが終わらない
+            while not released.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await released.wait()
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=stall), answer_time_limit_s=0.2
+        )
+        events: list[object] = []
+
+        try:
+            with pytest.raises(UsageLimitExceeded, match="0.2 seconds"):
+                async with asyncio.timeout(2):
+                    async for event in engine.stream_response("質問", ()):
+                        events.append(event)
+        finally:
+            released.set()
+
+        assert events == [TextDelta(content="途中まで")]
+
+    async def test_文字が途切れず届き続けても上限で打ち切り_生成も止める(self) -> None:
+        generation_stopped = asyncio.Event()
+
+        async def never_end(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+            try:
+                while True:
+                    yield "あ"
+                    await asyncio.sleep(0.01)
+            finally:
+                generation_stopped.set()
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=never_end), answer_time_limit_s=0.2
+        )
+
+        with pytest.raises(UsageLimitExceeded, match="0.2 seconds"):
+            async with asyncio.timeout(2):
+                async for _ in engine.stream_response("質問", ()):
+                    pass
+
+        await asyncio.wait_for(generation_stopped.wait(), timeout=1)
+
+    async def test_答え終えていれば受け取りが上限より遅れても最後まで届く(self) -> None:
+        async def answer(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+            for text in ("1 つ目。", "2 つ目。", "3 つ目。"):
+                yield text
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=answer), answer_time_limit_s=0.2
+        )
+        events: list[object] = []
+
+        async for event in engine.stream_response("質問", ()):
+            if not events:
+                await asyncio.sleep(0.3)
+            events.append(event)
+
+        assert events[:3] == [
+            TextDelta(content="1 つ目。"),
+            TextDelta(content="2 つ目。"),
+            TextDelta(content="3 つ目。"),
+        ]
+        assert isinstance(events[-1], TokenUsage)

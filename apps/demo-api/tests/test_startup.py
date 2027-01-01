@@ -133,6 +133,18 @@ class TestValidateSettings:
         with pytest.raises(ValidationError, match="llm_provider"):
             AgentSettings(llm_provider="anthropic")  # type: ignore[arg-type]
 
+    def test_envの変数名を書き間違えたときのエラーに名前は出て値は出ない(
+        self, tmp_path: Path
+    ) -> None:
+        env_file = tmp_path / ".env"
+        env_file.write_text("OPENAI_API_KEYS=fake-secret-value\n", encoding="utf-8")
+
+        with pytest.raises(ValidationError) as exc_info:
+            AgentSettings(_env_file=env_file)
+
+        assert "openai_api_keys" in str(exc_info.value)
+        assert "fake-secret-value" not in str(exc_info.value)
+
 
 class TestCreateAppStartupValidation:
     """create_app の起動時設定検証テスト"""
