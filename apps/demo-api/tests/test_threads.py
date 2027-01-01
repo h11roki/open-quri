@@ -1,6 +1,14 @@
 """スレッド API エンドポイントのテスト"""
 
+from typing import Any
+from uuid import UUID
+
+import pytest
 from httpx import AsyncClient
+from py_models import ThreadDetail
+from quri_chat_core.domain.value_objects.source_document import SourceDocument
+
+from tests.conftest import FakeChatEngine, parse_sse_events
 
 
 class TestListThreads:
@@ -64,8 +72,6 @@ class TestGetThread:
         assert sse_response.status_code == 200
 
         # SSE から thread_id を取得する
-        from tests.conftest import parse_sse_events
-
         events = parse_sse_events(sse_response.text)
         data_thread_event = next(e for e in events if e.get("type") == "data-thread")
         thread_id = data_thread_event["data"]["threadId"]
@@ -80,6 +86,66 @@ class TestGetThread:
         roles = [m["role"] for m in data["messages"]]
         assert "user" in roles
         assert "assistant" in roles
+
+
+class TestGetThreadDocumentPins:
+    """GET /v1/threads/{thread_id} が返す引用と添付のうち、ドキュメントを特定する欄"""
+
+    @pytest.fixture
+    def fake_engine(self) -> FakeChatEngine:
+        return FakeChatEngine(
+            citations=[
+                SourceDocument(
+                    source_type="material",
+                    media_type="application/pdf",
+                    title="NN 講義ノート",
+                    excerpt="パーセプトロンは最も単純なニューラルネットワークである。",
+                    material_id=UUID("550e8400-e29b-41d4-a716-446655440020"),
+                    page_number=3,
+                )
+            ]
+        )
+
+    @pytest.fixture
+    async def thread(self, client: AsyncClient) -> dict[str, Any]:
+        sse_response = await client.post(
+            "/v1/chat",
+            json={
+                "message": "パーセプトロンとは",
+                "request_token": "550e8400-e29b-41d4-a716-446655440000",
+                "references": [
+                    {"type": "material", "material_id": "550e8400-e29b-41d4-a716-446655440021"}
+                ],
+            },
+        )
+        events = parse_sse_events(sse_response.text)
+        thread_id = next(e for e in events if e["type"] == "data-thread")["data"]["threadId"]
+        response = await client.get(f"/v1/threads/{thread_id}")
+        assert response.status_code == 200
+        return dict(response.json())
+
+    async def test_引用はドキュメントを特定する欄を省略して返す(
+        self, thread: dict[str, Any]
+    ) -> None:
+        [citation] = [c for message in thread["messages"] for c in message["citations"]]
+        assert citation["material_id"] == "550e8400-e29b-41d4-a716-446655440020"
+        assert "document_id" not in citation
+        assert "document_locale" not in citation
+
+    async def test_添付した教材はドキュメントを特定する欄を省略して返す(
+        self, thread: dict[str, Any]
+    ) -> None:
+        [reference] = [r for message in thread["messages"] for r in message["references"]]
+        assert reference == {
+            "type": "material",
+            "material_id": "550e8400-e29b-41d4-a716-446655440021",
+        }
+
+    async def test_契約の必須の欄と講師への質問の一覧は省略せずに返す(
+        self, thread: dict[str, Any]
+    ) -> None:
+        ThreadDetail.model_validate(thread)
+        assert thread["instructor_questions"] == []
 
 
 class TestPatchThread:
@@ -101,8 +167,6 @@ class TestPatchThread:
                 "request_token": "550e8400-e29b-41d4-a716-446655440001",
             },
         )
-        from tests.conftest import parse_sse_events
-
         events = parse_sse_events(sse_response.text)
         data_thread_event = next(e for e in events if e.get("type") == "data-thread")
         thread_id = data_thread_event["data"]["threadId"]
@@ -115,8 +179,6 @@ class TestPatchThread:
         assert patch_response.status_code == 204
 
     async def _create_thread(self, client: AsyncClient, message: str, token: str) -> str:
-        from tests.conftest import parse_sse_events
-
         sse_response = await client.post(
             "/v1/chat",
             json={"message": message, "request_token": token},
