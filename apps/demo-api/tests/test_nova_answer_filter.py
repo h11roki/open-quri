@@ -18,8 +18,13 @@ _ANSWER = "パーセプトロンは最も単純なニューラルネットワー
 _THINKING_ONLY = ["<thinking>まとめる</thinking>"]
 
 
+async def search() -> str:
+    """Search course materials."""
+    return "検索結果なし"
+
+
 def _engine(turns: list[list[str]], records: list[TraceRecord]) -> PydanticAIChatEngine:
-    """turns の文を順に返すエンジン。最後の応答と _THINKING_ONLY 以外は、文のあとに根拠を申告する"""
+    """turns の文を順に返すエンジン。最後の応答と _THINKING_ONLY 以外は、文のあとに検索する"""
 
     async def stream(
         messages: list[ModelMessage], _info: AgentInfo
@@ -30,14 +35,15 @@ def _engine(turns: list[list[str]], records: list[TraceRecord]) -> PydanticAICha
         if index < len(turns) - 1 and turns[index] != _THINKING_ONLY:
             yield {
                 1: DeltaToolCall(
-                    name="record_answer_basis",
-                    json_args='{"answer_type": "general_knowledge", "used_block_ids": []}',
-                    tool_call_id=f"basis-{index}",
+                    name="search",
+                    json_args="{}",
+                    tool_call_id=f"search-{index}",
                 )
             }
 
     return PydanticAIChatEngine(
         model=FunctionModel(stream_function=stream),
+        extra_tools=[search],
         capabilities=[NovaAnswerFilter()],
         trace_sink=records.append,
     )
@@ -84,50 +90,11 @@ class TestThinking:
         assert await _answer(list(text)) == text
 
 
-class TestRepeatedAnswer:
-    async def test_前置きだけのあとに届いた回答は残る(self) -> None:
-        assert await _answer(["根拠を申告します。"], [_ANSWER]) == f"根拠を申告します。{_ANSWER}"
-
-    async def test_同じ回答の2回目は捨てる(self) -> None:
-        assert await _answer([_ANSWER], list(_ANSWER)) == _ANSWER
-
-    async def test_thinkingと空白だけが違う2回目も捨てる(self) -> None:
-        first = f"{_ANSWER}\n\n<thinking>申告する</thinking>\n"
-
-        assert await _answer([first], [f"<thinking>済</thinking>{_ANSWER}"]) == f"{_ANSWER}\n\n"
-
-    async def test_2回目が1回目の途中で終わるときは1回目だけを残す(self) -> None:
-        assert await _answer([_ANSWER], [_ANSWER[:10]]) == _ANSWER
-
-    async def test_2回目に続きが足されていれば足された分だけを出す(self) -> None:
-        added = "隠れ層はありません。"
-
-        assert await _answer([_ANSWER], list(_ANSWER + added)) == _ANSWER + added
-
-    async def test_2回目が途中から違えば2回目も全部残す(self) -> None:
-        second = "パーセプトロンは線形分離できる問題だけを解けます。"
-
-        assert await _answer([_ANSWER], list(second)) == _ANSWER + second
-
-    async def test_3回同じ回答が届いても1回だけ出す(self) -> None:
-        assert await _answer([_ANSWER], [_ANSWER], [_ANSWER]) == _ANSWER
-
-    async def test_前の2つの応答をつないだ繰り返しも捨てる(self) -> None:
-        lead = "教材を確認します。"
-
-        assert await _answer([lead], [_ANSWER], [lead + _ANSWER]) == lead + _ANSWER
+class TestResponseWithoutText:
+    async def test_検索の前の前置きのあとに届いた回答は残る(self) -> None:
+        assert await _answer(["教材を確認します。"], [_ANSWER]) == f"教材を確認します。{_ANSWER}"
 
     async def test_前置きのあとの応答が空ならもう一度生成させて回答を出す(self) -> None:
         shown = await _answer(["教材を確認します。"], _THINKING_ONLY, [_ANSWER])
 
         assert shown == f"教材を確認します。{_ANSWER}"
-
-    async def test_回答のあとの応答が空でも回答は1回だけ出る(self) -> None:
-        assert await _answer([_ANSWER], _THINKING_ONLY, [_ANSWER]) == _ANSWER
-
-    async def test_前の質問の回答は次の質問に影響しない(self) -> None:
-        engine = _engine([[_ANSWER]], [])
-
-        for _ in range(2):
-            events = engine.stream_response("質問", ())
-            assert "".join([e.content async for e in events if isinstance(e, TextDelta)]) == _ANSWER

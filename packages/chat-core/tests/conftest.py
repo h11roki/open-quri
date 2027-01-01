@@ -17,7 +17,7 @@ def make_scripted_chat_model(
     used_block_ids: Sequence[UUID | str],
     result_text: str,
 ) -> FunctionModel:
-    """検索、回答根拠申告、最終回答の順に返す FunctionModel を作る。
+    """検索したあと、最終回答と回答根拠申告を 1 つの応答で返す FunctionModel を作る。
 
     used_block_ids には、モデルが書き誤った ID を試せるよう、UUID として読めない文字列も渡せる。
     """
@@ -43,24 +43,18 @@ def make_scripted_chat_model(
             }
             return
 
-        if (
-            _ANSWER_BASIS_TOOL_NAME in function_tool_names
-            and _ANSWER_BASIS_TOOL_NAME not in returned_tools
-        ):
-            yield {
-                0: DeltaToolCall(
-                    name=_ANSWER_BASIS_TOOL_NAME,
-                    json_args=json.dumps(
-                        {
-                            "answer_type": answer_type,
-                            "used_block_ids": [str(block_id) for block_id in used_block_ids],
-                        }
-                    ),
-                    tool_call_id=f"call_{_ANSWER_BASIS_TOOL_NAME}",
-                )
-            }
-            return
-
         yield result_text
+        yield {
+            1: DeltaToolCall(
+                name=_ANSWER_BASIS_TOOL_NAME,
+                json_args=json.dumps(
+                    {
+                        "answer_type": answer_type,
+                        "used_block_ids": [str(block_id) for block_id in used_block_ids],
+                    }
+                ),
+                tool_call_id=f"call_{_ANSWER_BASIS_TOOL_NAME}",
+            )
+        }
 
     return FunctionModel(stream_function=stream_fn)

@@ -54,23 +54,24 @@ def _tool_call(name: str, args: dict) -> dict[int, DeltaToolCall]:
 def make_searching_model(
     *, text_before_search: str = "", answer: str = "回答です。"
 ) -> FunctionModel:
-    """ベクトル検索、先頭の結果を根拠にした申告、回答の順に、3 回の要求で答えるモデル"""
+    """アプリの検索のあとに自分でも検索し、その先頭を根拠にした申告、回答の順に 3 回の要求で答えるモデル"""
 
     async def stream_fn(
         messages: list[ModelMessage], _info: AgentInfo
     ) -> AsyncIterator[str | dict[int, DeltaToolCall]]:
-        returned = {
-            part.tool_name: str(part.content)
+        returned = [
+            part
             for message in messages
             for part in message.parts
             if isinstance(part, ToolReturnPart)
-        }
-        if "vector_search" not in returned:
+        ]
+        searches = [part for part in returned if part.tool_name == "vector_search"]
+        if len(searches) == 1:
             if text_before_search:
                 yield text_before_search
             yield _tool_call("vector_search", {"query": SEARCH_QUERY})
-        elif "record_answer_basis" not in returned:
-            block_ids = re.findall(r"\[block_id:([^\]]+)\]", returned["vector_search"])
+        elif searches == returned:
+            block_ids = re.findall(r"\[block_id:([^\]]+)\]", str(searches[-1].content))
             yield _tool_call(
                 "record_answer_basis",
                 {"answer_type": "grounded", "used_block_ids": block_ids[:1]},

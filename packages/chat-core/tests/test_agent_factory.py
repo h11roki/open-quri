@@ -81,7 +81,7 @@ def _engine(model: Model) -> PydanticAIChatEngine:
 
 
 def _search_turns(*, first_reasoning: bool = False) -> list[ResponseTurn]:
-    """教材を検索し、回答根拠を申告してから答える 3 回分の応答。"""
+    """教材を検索してから、回答と根拠の申告を同時に返す 2 回分の応答。"""
     search = function_call_item(
         "call_search", "keyword_search", {"query": "ニューラルネットワーク"}
     )
@@ -92,8 +92,7 @@ def _search_turns(*, first_reasoning: bool = False) -> list[ResponseTurn]:
     )
     return [
         [reasoning_item("rs_1"), search] if first_reasoning else [search],
-        [basis],
-        [message_item("msg_1", _ANSWER)],
+        [message_item("msg_1", _ANSWER), basis],
     ]
 
 
@@ -130,7 +129,7 @@ class TestCreateOpenAIModel:
 
         events = await _run(ModelPolicy(answer_agent_model_name="gpt-5.6-luna"), api, monkeypatch)
 
-        assert [request.url.path for request in api.requests] == ["/v1/responses"] * 3
+        assert [request.url.path for request in api.requests] == ["/v1/responses"] * 2
         first = api.request_bodies()[0]
         assert first["model"] == "gpt-5.6-luna"
         assert "keyword_search" in _function_tool_names(first)
